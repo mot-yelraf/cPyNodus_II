@@ -108,7 +108,8 @@ def process_inbound_messages(
     seen_message_ids = set(handled_message_ids or ())
     device_id = _device_id(runtime_config)
 
-    for message in transport.drain_received():
+    messages = transport.drain_received()
+    for index, message in enumerate(messages):
         if message.topic == mqtt_topic(
             current_runtime_config, device_id, "config", "set"
         ):
@@ -125,6 +126,9 @@ def process_inbound_messages(
             if result.message_id:
                 seen_message_ids.add(result.message_id)
             results.append(result)
+            if result.reboot_requested:
+                transport.received_messages[0:0] = messages[index + 1 :]
+                break
             continue
 
         if message.topic == mqtt_topic(

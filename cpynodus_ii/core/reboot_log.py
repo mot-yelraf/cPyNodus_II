@@ -1,8 +1,7 @@
-"""Persist bounded reboot diagnostics before requesting a soft reboot.
+"""Persist bounded diagnostics for firmware failures and recovery decisions.
 
-These helpers append fatal tracebacks and synthetic recovery-reboot records to
-``/_reboot.log`` when the filesystem is writable, then keep the log trimmed to
-the configured size cap.
+Both diagnostic logs share a boot identifier, a monotonic clock and the same
+size-bounded writer. Fatal records also retain the original exception traceback.
 """
 
 import os
@@ -12,6 +11,8 @@ import time
 from cpynodus_ii.core.filesystem import commit_file, readable_path
 
 REBOOT_LOG_MAX_BYTES = 10 * 1024
+_LOG_START = time.monotonic()
+_boot_id = None
 
 
 def _stat_size(stat_result):
@@ -124,6 +125,29 @@ def _entry_header(header, device_id=None):
     )
 
 
+def _boot_stamp():
+    global _boot_id
+    if _boot_id is None:
+        try:
+            _boot_id = "{:02x}{:02x}{:02x}{:02x}".format(*os.urandom(4))
+        except Exception:
+            _boot_id = "unknown"
+    return "boot={} uptime_s={}".format(_boot_id, int(time.monotonic() - _LOG_START))
+
+
+def _open_log_for_append(path):
+    """Restore the retained file after interrupted rotation, then open it."""
+    retained = readable_path(path)
+    if retained != path:
+        try:
+            os.remove(path)
+        except OSError as exc:
+            if exc.args[0] != 2:
+                raise
+        os.rename(retained, path)
+    return open(path, "a", encoding="utf-8")
+
+
 def append_reboot_traceback(
     exc,
     *,
@@ -132,18 +156,11 @@ def append_reboot_traceback(
     device_id=None,
     max_bytes=REBOOT_LOG_MAX_BYTES,
 ):
-    """Append a traceback entry and return True when the write succeeds."""
+    """Append the original fatal exception and its traceback."""
     try:
-        retained = readable_path(path)
-        if retained != path:
-            try:
-                os.remove(path)
-            except OSError as exc:
-                if exc.args[0] != 2:
-                    raise
-            os.rename(retained, path)
-        with open(path, "a", encoding="utf-8") as handle:
+        with _open_log_for_append(path) as handle:
             handle.write("=== {} ===\n".format(_entry_header(header, device_id)))
+            handle.write(_boot_stamp() + "\n")
             print_exception = getattr(sys, "print_exception", None)
             if callable(print_exception):
                 print_exception(exc, handle)
@@ -160,22 +177,34 @@ def append_reboot_traceback(
         return False
 
 
-def append_reboot_reason_traceback(
-    reason,
+def append_recovery_event(
+    event,
+    detail="",
     *,
-    path="/_reboot.log",
-    header="recovery soft reboot",
+    reboot_kind="",
+    path=None,
     device_id=None,
     max_bytes=REBOOT_LOG_MAX_BYTES,
+    fs_writable=True,
 ):
-    """Append a synthetic traceback for a recovery-triggered soft reboot."""
+    """Write a recovery event or planned reboot directly from the decision frame."""
+    if fs_writable is not True:
+        return False
     try:
-        raise RuntimeError("soft reboot requested: {}".format(str(reason or "unknown")))
-    except RuntimeError as exc:
-        return append_reboot_traceback(
-            exc,
-            path=path,
-            header=header,
-            device_id=device_id,
-            max_bytes=max_bytes,
-        )
+        if reboot_kind:
+            header = "recovery {} reboot: {}".format(reboot_kind, event or "unknown")
+            path = path or "/_reboot.log"
+        else:
+            header = "recovery event: {}".format(event or "unknown")
+            path = path or "/_recovery.log"
+        with _open_log_for_append(path) as handle:
+            handle.write("=== {} ===\n".format(_entry_header(header, device_id)))
+            handle.write(_boot_stamp())
+            if detail:
+                handle.write(" ")
+                handle.write(detail)
+            handle.write("\n\n")
+        _trim_reboot_log(path, max_bytes=max_bytes)
+        return True
+    except Exception:
+        return False

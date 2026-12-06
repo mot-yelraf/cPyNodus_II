@@ -113,6 +113,8 @@ runs after streaming and parsing finish, without callback or wrapper layers.
 On writable startup, missing or empty live TOML files are restored from a
 parseable nonempty `.bak` before factory bootstrap and sensor/switch detection.
 Read-only settings loading can read the retained version without modifying disk.
+A storage error inspecting the live file stops recovery and preserves both
+copies. Only a missing or empty live file qualifies for backup restoration.
 Nonempty live TOML files remain authoritative; recovery does not replace them
 automatically. Backup checks use the existing limited TOML parser. To deliberately remove a configuration,
 remove its `.bak` and `.tmp` as well, including for the `switch.toml` gate.

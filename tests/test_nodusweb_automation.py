@@ -214,3 +214,33 @@ def test_failed_delete_does_not_release_live_rule(tmp_path, monkeypatch):
     assert result["error"] == "disk_full"
     assert service.channel_controlled(channel_id="S1-abc123") == ("Cool when hot",)
     assert switch.channels[0].control_handle.value is True
+
+
+def test_stale_sample_holds_relay_and_fresh_sample_resumes_rule(tmp_path):
+    switch = _switch_service(False)
+    service = NodusWebAutomationService(_runtime(), switch, settings_root=tmp_path)
+    assert service.save_rule("cool", True, _sensor_rule())["success"]
+    service.tick(now_monotonic=0, metrics={"Temperature": 26}, sensor_fresh=False)
+    assert not switch.channels[0].control_handle.value
+    service.tick(now_monotonic=5, metrics={"Temperature": 26})
+    service.tick(now_monotonic=65, metrics={}, sensor_fresh=False)
+    assert switch.channels[0].control_handle.value
+    service.tick(now_monotonic=125, metrics={"Temperature": 20})
+    assert not switch.channels[0].control_handle.value
+
+
+def test_timer_only_rule_runs_when_sensor_is_stale(tmp_path):
+    switch = _switch_service(False)
+    service = NodusWebAutomationService(_runtime(), switch, settings_root=tmp_path)
+    script = _sensor_rule()
+    script["conditions"] = [
+        {
+            "type": "timer",
+            "duration_min": 5,
+            "period_min": 15,
+            "anchor_epoch": 1_700_000_000,
+        }
+    ]
+    assert service.save_rule("timer", True, script)["success"]
+    service.tick(now_monotonic=0, now_epoch=1_700_000_001, sensor_fresh=False)
+    assert switch.channels[0].control_handle.value

@@ -640,11 +640,16 @@ Implemented behavior:
   reboot the device again.
 - Accepted non-duplicate writes publish `config/result` and a non-retained
   `meta/patch` with `source = "config_set"`.
-- Accepted non-duplicate standalone restart requests publish `config/result`
-  and then reboot after queued MQTT publishes drain.
-- Accepted non-duplicate config writes with `restart = true` publish
-  `config/result`, publish `meta/patch`, then reboot after queued MQTT
-  publishes drain.
+- For an accepted restart, the original `config/ack` uses QoS 0 and
+  `config/result` uses QoS 1. A write with restart additionally sends
+  `meta/patch` at QoS 1. All carry the request's `message_id`.
+- The device waits for the matching broker PUBACK for each QoS 1 reply,
+  drains queued publications in order, and allows at least two more seconds
+  on that connection for delivery to subscribers before rebooting.
+- A send failure, lost connection, or 15-second drain timeout cancels this
+  restart. An applied config write survives according to its reported
+  persistence mode. After reconnect, use a fresh ID for a standalone restart.
+  Independent fault recovery can still reset the device.
 - `restart_mode = "hard"` requests a hard reset. Other values, including
   omitted `restart_mode`, are treated as `"soft"`. In MQTT profiles, runtime
   soft restarts are promoted by firmware policy to a hard reset.
@@ -1076,7 +1081,8 @@ Implemented behavior:
   startup. After commit, phase `boot_pending` is retained until the prior
   profile reaches its health checkpoint. For MQTT profiles, that requires a
   successful MQTT-client send of `fwupdate/result`; another reset before that
-  checkpoint rolls the update back.
+  checkpoint rolls the update back. For NodusWeb the checkpoint requires the
+  prior station profile, a working network link, and a ready HTTP listener.
 - After successful apply and reboot back into the prior profile, Nodus
   publishes a non-retained `fwupdate/result` with `phase = "applied"`,
   `applied = true`, `package_id`, and `prior_profile`.

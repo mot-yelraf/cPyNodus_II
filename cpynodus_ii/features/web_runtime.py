@@ -51,6 +51,7 @@ _MAX_BODY_BYTES = 4096
 # CircuitPython 9.2.8 reports broken pipes as 32 but does not export EPIPE.
 _BROKEN_PIPE_ERRNO = 32
 _RESPONSE_TIMEOUT_RESTART_COUNT = 2
+_LISTENER_RETRY_INTERVAL_S = 5.0
 _WEB_RENDER_MODULES = (
     "cpynodus_ii.features.web_status_ui",
     "cpynodus_ii.features.web_config_ui",
@@ -110,6 +111,7 @@ class WebRuntimeController:
         self._json_response_cls = None
         self._response_timeout_count = 0
         self._listener_restart_count = 0
+        self._listener_retry_at = None
 
     def publish_pending_switch_report(self):
         """Queue a live local report after HTTP dispatch has unwound."""
@@ -170,13 +172,23 @@ class WebRuntimeController:
             self.errors = ("adafruit_httpserver_unavailable",)
             return self
         self.server_module = module
-        server = self._build_server(module)
+        try:
+            server = self._build_server(module)
+        except OSError as exc:
+            self.phase = "error"
+            self.errors = ("web_listener_bind_failed", str(exc))
+            return self
         if server is None:
             self.phase = "error"
             self.errors = ("web_server_init_failed",)
             return self
         self.server = server
+        self.errors = ()
         self._register_routes()
+        if self.errors:
+            return self
+        self._listener_retry_at = None
+        self._response_timeout_count = 0
         self.phase = "ready"
         return self
 
@@ -196,6 +208,12 @@ class WebRuntimeController:
         if runtime_config is not None:
             self.runtime_config = runtime_config
         if network_stack is not None:
+            if (
+                self.server is not None
+                and network_stack.socket_pool is not self.network_stack.socket_pool
+            ):
+                self.phase = "error"
+                self.errors = ("web_socket_pool_changed",)
             self.network_stack = network_stack
         if sensor_service is not None:
             self.sensor_service = sensor_service
@@ -217,6 +235,18 @@ class WebRuntimeController:
 
     def poll(self):
         """Poll the server once if active."""
+        if self.phase in ("error", "unavailable"):
+            now = monotonic()
+            if self._listener_retry_at is None:
+                self._listener_retry_at = now + _LISTENER_RETRY_INTERVAL_S
+            elif now >= self._listener_retry_at:
+                self._listener_retry_at = now + _LISTENER_RETRY_INTERVAL_S
+                if self.server is not None:
+                    self.stop()
+                if self.server is None:
+                    gc.collect()
+                    self.start()
+            return self
         if self.phase != "ready" or self.server is None:
             return self
         poll = getattr(self.server, "poll", None)
@@ -344,8 +374,9 @@ class WebRuntimeController:
         if hasattr(server, "request_buffer_size"):
             server.request_buffer_size = 2048
         start = getattr(server, "start", None)
-        if callable(start):
-            start("0.0.0.0", int(self.runtime_config.network.http_port or 8000))
+        if not callable(start):
+            return None
+        start("0.0.0.0", int(self.runtime_config.network.http_port or 8000))
         return server
 
     def _collect_after_response_timeout(self):
@@ -379,8 +410,10 @@ class WebRuntimeController:
             return False
         try:
             stop()
+            self.server = None
             gc.collect()
             start("0.0.0.0", int(self.runtime_config.network.http_port or 8000))
+            self.server = server
         except Exception as exc:
             self.phase = "error"
             self.errors = ("web_listener_restart_failed", str(exc))

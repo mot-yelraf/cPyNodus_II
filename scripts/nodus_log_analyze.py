@@ -19,7 +19,8 @@ EVENT_HEADER_RE = re.compile(
     r"\| version=(?P<version>[^|]+) \| device=(?P<device>[^=]+) ===$"
 )
 REBOOT_HEADER_RE = re.compile(
-    r"^=== recovery soft reboot: (?P<reason>[^|]+) \| ts=(?P<timestamp>[^|]+) "
+    r"^=== recovery (?P<kind>soft|hard) reboot: (?P<reason>[^|]+) \| "
+    r"ts=(?P<timestamp>[^|]+) "
     r"\| version=(?P<version>[^|]+) \| device=(?P<device>[^=]+) ===$"
 )
 
@@ -131,21 +132,24 @@ def parse_recovery_log(path):
 
 
 def parse_reboot_log(path):
-    """Parse one transferred _reboot.log summary."""
+    """Read the last managed decision in append order across both reboot depths."""
     log_path = Path(path)
     if not log_path.exists():
         return {}
+    latest = {"path": str(log_path)}
+    in_decision = False
     for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        match = REBOOT_HEADER_RE.match(line.strip())
-        if match:
-            return {
-                "reason": match.group("reason").strip(),
-                "timestamp": match.group("timestamp").strip(),
-                "version": match.group("version").strip(),
-                "device": match.group("device").strip(),
-                "path": str(log_path),
-            }
-    return {"path": str(log_path)}
+        if line.startswith("=== "):
+            match = REBOOT_HEADER_RE.match(line.strip())
+            in_decision = match is not None
+            if match:
+                latest = {
+                    key: value.strip() for key, value in match.groupdict().items()
+                }
+                latest["path"] = str(log_path)
+        elif in_decision and line.startswith("boot="):
+            latest["fields"] = _parse_fields([line])
+    return latest
 
 
 def format_text_report(reports):
@@ -170,11 +174,19 @@ def format_text_report(reports):
         reboot = report.get("reboot") or {}
         if reboot.get("reason"):
             lines.append(
-                "  reboot: {} at {}".format(
+                "  {} reboot: {} at {}".format(
+                    reboot.get("kind", "soft"),
                     reboot.get("reason", ""),
                     reboot.get("timestamp", ""),
                 )
             )
+            if reboot.get("fields"):
+                lines.append(
+                    "    "
+                    + " ".join(
+                        "{}={}".format(k, v) for k, v in reboot["fields"].items()
+                    )
+                )
         _append_counter(lines, "event types", report["events"])
         _append_counter(lines, "reasons", report["reasons"])
         _append_counter(lines, "topics", report["topics"])

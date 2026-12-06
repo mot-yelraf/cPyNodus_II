@@ -57,7 +57,9 @@ The architecture is split into three layers:
   client without blocking, logs the route, response progress, elapsed time,
   and heap state, then collects garbage. Two consecutive response timeouts restart only the HTTP
   listener on the current socket pool. Client-socket bad descriptors are logged with request-stage
-  context and discarded; an unscoped bad descriptor restarts the listener without resetting Wi-Fi.
+  context and discarded. An unscoped bad descriptor restarts the listener.
+  After a failed bind or listener restart, the web runtime retries at five-second
+  intervals using the current socket pool.
   Unexpected poll failures move the web
   controller to `error`; periodic web health logging reports its phase, server
   presence, route count, and errors.
@@ -278,6 +280,10 @@ the device:
   rebuild, a targeted `wifi.radio.enabled` power cycle, or escalation depending
   on elapsed time and failure count.
 - Sensor-not-found recovery tries bounded reinitialization before rebooting.
+  NodusWeb uses its existing 60-second sample to advance this recovery window.
+- Raw MQTT poll and SUBACK reads reject packet bodies over 4,096 bytes and
+  reads that finish outside a one-second window. Interleaved packets share the
+  SUBACK deadline.
 
 Soft reboot means `supervisor.reload()`. Before a soft recovery reload, Nodus
 tries to stop the web runtime, close or disconnect MQTT, stop feature services,
@@ -317,6 +323,18 @@ when recovery has enough confidence that a clean app reload plus warm-start
 radio cleanup will clear the socket issue. Hard reset is reserved for the cases
 where field behavior suggests board radio/socket state may outlive a normal
 reload. This has been especially important on Pico2 W.
+
+Recovery decisions write directly to the bounded log writer after the MQTT
+adapter returns. A planned reset records its depth and reason. Fatal exceptions
+use the traceback writer. Both files carry the same per-boot identifier and
+monotonic uptime. The failure-record fields are documented in `docs/README.md`.
+
+`tests/test_app_reboot_logging.py` measures the firmware call depth from the
+MQTT recovery handler through diagnostic formatting, append, and rotation.
+For board validation, correlate the serial capture and both logs across a
+reconnect during the MQTT soak described in `testApparatus/mqtt_soak_test.md`.
+Check the next scheduled publish at the broker and the serial capture for
+`pystack exhausted`.
 
 ## Operator halt
 

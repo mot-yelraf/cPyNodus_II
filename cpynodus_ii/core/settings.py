@@ -35,14 +35,18 @@ def _path_exists(path):
     try:
         os.stat(path)
         return True
-    except OSError:
+    except OSError as exc:
+        if exc.args[:1] != (2,):
+            raise
         return False
 
 
 def _path_size(path):
     try:
         return os.stat(path)[6]
-    except OSError:
+    except OSError as exc:
+        if exc.args[:1] != (2,):
+            raise
         return -1
 
 

@@ -158,6 +158,8 @@ current contract:
   be expected to expose both broker interfaces automatically. Current firmware
   does not keep or try a configured alternate broker target; stale
   `BROKER_IP_ALT` keys are ignored.
+  For a Raspberry Pi with both Ethernet and Wi-Fi enabled, see
+  [MQTT over Wi-Fi on a dual-homed Raspberry Pi](./mqtt_broker_dual_homed_rpi.md).
 - Log-transfer topics are deterministic from the device id and are not embedded
   in retained startup `meta`; use the topic family listed above when
   `capabilities.log_transfer` is true.
@@ -166,9 +168,17 @@ current contract:
   retained command cleanup.
 - Standalone device restart uses device `config/set` with a `message_id`,
   empty `payload`, `restart = true`, and optional `restart_mode` of `"soft"` or
-  `"hard"`. Nodus publishes `config/ack` and successful `config/result` before
-  rebooting. In MQTT profiles, app-requested soft restarts are promoted to hard
-  reset by firmware policy.
+  `"hard"`. Nodus sends `config/ack` at QoS 0, then `config/result` at QoS 1.
+  A config write with restart also sends the correlated `meta/patch` at QoS 1.
+  Once the broker acknowledges those QoS 1 replies and the outgoing queue
+  drains, Nodus keeps the connection open for at least two seconds. If the
+  connection drops or the queue fails to drain within 15 seconds, Nodus cancels
+  the command restart. MQTT profiles promote a requested soft restart to a hard
+  reset. A PUBACK confirms receipt by the broker. A requester can verify its
+  own receipt by subscribing before sending the command and matching the IDs.
+  On a writable filesystem, `/_reboot.log` records the confirmed restart
+  before reset, with its message ID, requested mode, selected reset depth, and
+  active broker IP.
 - Accepted device `Time.*` config writes request a fresh NTP sync after command
   responses and queued MQTT publishes drain.
 - Accepted device `Time.*` config writes are applied live before best-effort
@@ -298,6 +308,18 @@ For operator validation on each supported board:
 from the normal app, but its direct-injection mode bypasses broker subscriptions
 and cannot validate this reconnect fix. Do not substitute direct injection or
 serial publish success for the broker-visible recovery sequence above.
+
+### Validating a device restart
+
+Subscribe to device `config/#` and `meta/patch` at QoS 1 before sending a
+non-retained restart with a fresh ID. Capture subscriber and serial output on
+the same clock. Check for an accepted ACK, a successful result, and then
+`mqtt restart confirmed` and a new boot. Repeat with a publication already
+queued and with a reversible config write plus restart. For the write, check
+the patch carries the same ID. Record the interval from the last correlated
+reply to reset. The firmware's two-second timer starts after broker confirmation
+and queue drain. Subscriber latency contributes to the interval observed by the
+requester. Repeat on both targets with their normal broker and profile.
 
 ### MQTT Publish Stall With False Local Success
 

@@ -15,7 +15,7 @@ MQTT_SUBACK_SOCKET_TIMEOUT_S = MQTT_POLL_SOCKET_TIMEOUT_S
 MQTT_SUBACK_INTERLEAVED_LIMIT = 8
 MQTT_PUBACK_SOCKET_TIMEOUT_S = MQTT_POLL_SOCKET_TIMEOUT_S
 MQTT_PUBACK_INTERLEAVED_LIMIT = 8
-MQTT_PUBACK_MAX_PACKET_BYTES = 4096
+MQTT_MAX_RECEIVE_BYTES = 4096
 MQTT_CONNECT_RETRIES = 1
 MQTT_SLOW_OPERATION_MS = 5000
 MQTT_RAW_SEND_CHUNK_BYTES = 256
@@ -382,6 +382,7 @@ def sync_transport_to_client(
     *,
     slow_operation_ms=None,
     require_clean_poll_before_subscribe=False,
+    restart=None,
 ):
     """Flush newly queued subscriptions and publishes to the bound client."""
     if adapter.phase != "ready" or adapter.client is None or not transport.connected:
@@ -428,6 +429,7 @@ def sync_transport_to_client(
         )
 
     message = transport.published_messages[publish_index]
+    restart_reply = restart is not None and restart.matches(message)
     message_topic = message.topic
     message_retain = bool(message.retain)
     startup_meta_publish = _is_retained_startup_meta_publish(message)
@@ -441,14 +443,23 @@ def sync_transport_to_client(
         payload_bytes = _payload_size(payload)
         if startup_meta_publish:
             _collect_garbage()
-        publish_result = _publish_mqtt(
-            adapter.client,
-            message.topic,
-            payload,
-            message.retain,
-            startup_meta_publish=startup_meta_publish,
-            transport=transport,
-        )
+        if restart_reply and restart.sent > 0:
+            # The result and optional patch require a matching broker PUBACK.
+            sock = getattr(adapter.client, "_sock", None)
+            if not _socket_can_recv(sock) or not callable(getattr(sock, "send", None)):
+                raise OSError("mqtt_restart_puback_unavailable")
+            publish_result = _publish_mqtt_qos1_verified(
+                adapter.client, sock, message.topic, payload, message.retain, transport
+            )
+        else:
+            publish_result = _publish_mqtt(
+                adapter.client,
+                message.topic,
+                payload,
+                message.retain,
+                startup_meta_publish=startup_meta_publish,
+                transport=transport,
+            )
     except Exception as exc:
         elapsed_ms = _elapsed_ms(operation_started)
         transport.mark_disconnected(
@@ -522,6 +533,8 @@ def sync_transport_to_client(
             pending_count=pending_publish_count,
             elapsed_ms=elapsed_ms,
         )
+    if restart_reply:
+        restart.sent += 1
     return MQTTClientSyncResult(
         phase="synced",
         adapter=_mqtt_adapter_with_queue_indexes(adapter, 0, 0),
@@ -1231,7 +1244,7 @@ def _read_mqtt_puback(sock, packet_id, transport):
             if stage == "remaining":
                 encoded = scratch[0]
                 remaining += (encoded & 0x7F) * multiplier
-                if remaining > MQTT_PUBACK_MAX_PACKET_BYTES:
+                if remaining > MQTT_MAX_RECEIVE_BYTES:
                     raise OSError("mqtt_puback_packet_too_large:{}".format(remaining))
                 if encoded & 0x80:
                     multiplier *= 128
@@ -1295,16 +1308,17 @@ def _read_mqtt_puback(sock, packet_id, transport):
 
 
 def _read_mqtt_suback(sock, packet_id, transport):
+    deadline = time.monotonic() + MQTT_SUBACK_SOCKET_TIMEOUT_S
     stage = "header"
     try:
         interleaved = 0
         while True:
             stage = "header"
-            header = _recv_mqtt_byte(sock)
+            header = _recv_mqtt_byte(sock, deadline)
             stage = "remaining"
-            remaining = _recv_mqtt_remaining_length(sock)
+            remaining = _recv_mqtt_remaining_length(sock, deadline)
             stage = "payload"
-            payload = _recv_socket_exact(sock, remaining)
+            payload = _recv_socket_exact(sock, remaining, deadline)
             packet_type = (header >> 4) & 0x0F
             if packet_type == 9:
                 if len(payload) < 3:
@@ -1379,11 +1393,11 @@ def _receive_subscribe_publish(sock, transport, header, packet):
     transport.receive(topic, payload_text)
 
 
-def _recv_mqtt_remaining_length(sock):
+def _recv_mqtt_remaining_length(sock, deadline=None):
     multiplier = 1
     value = 0
     while True:
-        encoded = _recv_mqtt_byte(sock)
+        encoded = _recv_mqtt_byte(sock, deadline)
         value += (encoded & 0x7F) * multiplier
         if (encoded & 0x80) == 0:
             return value
@@ -1392,18 +1406,24 @@ def _recv_mqtt_remaining_length(sock):
             raise OSError("mqtt_remaining_length_invalid")
 
 
-def _recv_mqtt_byte(sock):
-    data = _recv_socket_exact(sock, 1)
+def _recv_mqtt_byte(sock, deadline=None):
+    data = _recv_socket_exact(sock, 1, deadline)
     if not data:
         raise OSError("mqtt_socket_recv_empty")
     return data[0]
 
 
-def _recv_socket_exact(sock, nbytes):
+def _recv_socket_exact(sock, nbytes, deadline=None):
+    if nbytes > MQTT_MAX_RECEIVE_BYTES:
+        raise OSError("mqtt_packet_too_large")
     data = bytearray()
     remaining = int(nbytes or 0)
     while remaining > 0:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise OSError("mqtt_receive_deadline")
         chunk = _recv_socket_bytes(sock, remaining)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise OSError("mqtt_receive_deadline")
         if not chunk:
             raise OSError("mqtt_socket_recv_empty")
         data.extend(chunk)
@@ -1650,6 +1670,7 @@ def _poll_mqtt_client_socket(adapter, transport, before_count):
 
 
 def _poll_mqtt_socket_once(sock, transport):
+    deadline = time.monotonic() + MQTT_POLL_SOCKET_TIMEOUT_S
     stage = "header"
     recv = getattr(sock, "recv", None)
     recv_into = getattr(sock, "recv_into", None)
@@ -1684,6 +1705,8 @@ def _poll_mqtt_socket_once(sock, transport):
         raise
     stage = "remaining_length"
     try:
+        if time.monotonic() >= deadline:
+            raise OSError("mqtt_receive_deadline")
         packet_type = (header >> 4) & 0x0F
         multiplier = 1
         remaining = 0
@@ -1703,6 +1726,8 @@ def _poll_mqtt_socket_once(sock, transport):
                 if not count:
                     raise OSError("mqtt_socket_recv_empty")
                 encoded = scratch[0]
+            if time.monotonic() >= deadline:
+                raise OSError("mqtt_receive_deadline")
             remaining += (encoded & 0x7F) * multiplier
             if (encoded & 0x80) == 0:
                 break
@@ -1712,11 +1737,15 @@ def _poll_mqtt_socket_once(sock, transport):
         packet = b""
         if remaining:
             stage = "payload"
+            if remaining > MQTT_MAX_RECEIVE_BYTES:
+                raise OSError("mqtt_packet_too_large")
             packet = bytearray(remaining)
             offset = 0
             if can_recv:
                 while offset < remaining:
                     data = recv(remaining - offset)
+                    if time.monotonic() >= deadline:
+                        raise OSError("mqtt_receive_deadline")
                     if not data:
                         raise OSError("mqtt_socket_recv_empty")
                     count = len(data)
@@ -1731,6 +1760,8 @@ def _poll_mqtt_socket_once(sock, transport):
                         if not _is_socket_nbytes_required_error(exc):
                             raise
                         count = recv_into(packet_view[offset:])
+                    if time.monotonic() >= deadline:
+                        raise OSError("mqtt_receive_deadline")
                     if not count:
                         raise OSError("mqtt_socket_recv_empty")
                     offset += int(count)

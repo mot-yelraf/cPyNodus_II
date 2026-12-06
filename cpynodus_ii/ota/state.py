@@ -68,7 +68,9 @@ def load_ota_state(path=OTA_STATE_FILE):
     try:
         with open(readable_path(path), "r") as handle:
             document = json.load(handle)
-    except OSError:
+    except OSError as exc:
+        if exc.args[:1] != (2,):
+            raise
         return None
     except ValueError:
         return FwUpdateState(phase="invalid", error="state_json_invalid")
@@ -97,7 +99,7 @@ def save_ota_state(state, path=OTA_STATE_FILE):
     with open(tmp_path, "w") as handle:
         handle.write(payload)
         handle.write("\n")
-    commit_file(path, tmp_path, "{}.bak".format(path))
+    commit_file(path, tmp_path, "{}.bak".format(path), rollback_on_sync_failure=True)
     return state_obj
 
 

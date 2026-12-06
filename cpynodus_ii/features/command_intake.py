@@ -110,6 +110,10 @@ def process_inbound_messages(
             results.append(fast_result)
             if fast_result.halt_requested:
                 return tuple(results)
+            if fast_result.reboot_requested:
+                if index + 1 < len(messages):
+                    _restore_received_messages(transport, messages[index + 1 :])
+                return tuple(results)
             continue
 
         if _is_sensor_calibration_topic(message.topic, runtime_config):

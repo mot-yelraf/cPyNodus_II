@@ -2142,3 +2142,20 @@ def test_process_inbound_messages_handles_device_topics_before_switch_topics():
     assert results[0].command_type == "config"
     assert results[0].runtime_config.network.hostname == "switch-new"
     assert results[1].command_type == "switch"
+
+
+def test_restart_defers_later_commands_and_expires_when_queue_stalls():
+    from cpynodus_ii.features.mqtt_restart import PendingRestart
+
+    transport = MQTTTransport()
+    transport.mark_connected()
+    topic = "nodus/switch-x943fm/config/set"
+    transport.receive(topic, '{"message_id":"first","payload":{},"restart":true}')
+    transport.receive(topic, '{"message_id":"second","payload":{},"restart":true}')
+    first, = process_inbound_messages(transport, _runtime_config(), None)
+    assert first.message_id == "first"
+    pending = PendingRestart(first, transport, 10)
+    assert pending.action(transport, 24.9) == "wait"
+    assert pending.action(transport, 25.0) == "drain_timeout"
+    second, = process_inbound_messages(transport, _runtime_config(), None)
+    assert second.message_id == "second"

@@ -1959,3 +1959,45 @@ def test_soil_calibration_page_shows_readings_and_saves_one_group(tmp_path):
     assert response.status[0] == 400
     assert response.body["error"] == "invalid_soil_derived_values"
     assert mqtt.published_messages == messages
+
+
+def test_web_listener_recovers_on_current_pool_after_bind_failure(monkeypatch):
+    clock = [0.0]
+    pools = []
+
+    class Listener(_FakeServer):
+        def start(self, host, port):
+            pools.append(self.socket_pool)
+            if len(pools) == 2:
+                raise OSError(98, "temporarily unavailable")
+            super().start(host, port)
+
+    class Module(_FakeServerModule):
+        Server = Listener
+
+    from dataclasses import replace
+
+    monkeypatch.setattr("cpynodus_ii.features.web_runtime.monotonic", lambda: clock[0])
+    config = _runtime_config()
+    stack = build_network_stack(
+        config, wifi_radio=_FakeRadio(), connection_manager_module=_FakeConnMgr
+    )
+    controller = WebRuntimeController(
+        config, stack, version="test", server_module=Module
+    )
+    controller.start()
+    controller._restart_listener("response_timeouts")
+    assert controller.phase == "error"
+    new_stack = replace(stack, socket_pool=object())
+    controller.update_context(network_stack=new_stack)
+    controller.poll()
+    clock[0] = 4.9
+    controller.poll()
+    assert len(pools) == 2
+    clock[0] = 5
+    controller.poll()
+    assert pools[-1] is new_stack.socket_pool
+    assert controller.phase == "ready"
+    assert "/setup" in controller.route_paths
+    controller.poll()
+    assert controller.server.poll_count == 1

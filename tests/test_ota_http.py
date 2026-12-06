@@ -1350,3 +1350,59 @@ def _legacy_manifest_validator(manifest, state, **_kwargs):
             return "manifest_path_conflict"
         seen.add(path)
     return ""
+
+
+@pytest.mark.parametrize("fault_stage", ["unlink", "checkpoint"])
+def test_commit_fault_preserves_original_or_rollback(
+    tmp_path, monkeypatch, fault_stage
+):
+    controller = _controller(tmp_path)
+    original = tmp_path / "old.py"
+    original.write_bytes(b"original")
+    workspace = tmp_path / "_ota"
+    manifest = {
+        "schema": "nodus-ota/v1",
+        "package_id": "ota-tagA-to-tagB",
+        "files": [],
+        "delete": ["old.py"],
+    }
+    begin = controller.server.routes[("/ota/begin", ("POST",))]
+    assert begin(_FakeRequest(json.dumps(manifest).encode())).body["accepted"]
+    remove = ota_http.os.remove
+
+    def fail_remove(path):
+        if str(path) == str(original) and fault_stage == "unlink":
+            raise OSError(5, "unlink failed")
+        return remove(path)
+
+    def save(state, path):
+        if state.phase == "applied_pending_boot" and fault_stage == "checkpoint":
+            raise OSError(28, "full")
+        return save_ota_state(state, path)
+
+    monkeypatch.setattr(ota_http, "save_ota_state", save)
+    with monkeypatch.context() as fault:
+        fault.setattr(ota_http.os, "remove", fail_remove)
+        body, status = controller._handle_commit()
+    assert status == 503
+    if fault_stage == "checkpoint":
+        assert body["error"] == "apply_checkpoint_failed"
+        assert not original.exists()
+    else:
+        assert original.read_bytes() == b"original"
+    assert load_ota_state(str(workspace / "state.json")).phase == "applying"
+    assert begin(_FakeRequest(b"{}")).body["error"] == "ota_apply_already_pending"
+    abort = controller.server.routes[("/ota/abort", ("POST",))]
+    assert abort(_FakeRequest()).body["error"] == "ota_apply_already_pending"
+
+    def failed_poll():
+        raise OSError(5, "HTTP fault")
+
+    controller.server.poll = failed_poll
+    controller.poll()
+    assert controller.phase == "error"
+    assert load_ota_state(str(workspace / "state.json")).phase == "applying"
+    assert (workspace / "transaction.json").exists()
+    assert (workspace / "backup/old.py").read_bytes() == b"original"
+    assert ota_http.recover_interrupted_ota_apply(tmp_path) == ""
+    assert original.read_bytes() == b"original"

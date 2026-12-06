@@ -172,20 +172,19 @@ Options:
                       Drive mode skips byte-identical files.
   --content VALUE     `full` (default), `runtime`, `pico2w-mpy`, or
                       `xesp32s3-mpy`. `mpy` remains a `pico2w-mpy` alias.
-                      `runtime` syncs boot/code, package files, board
-                      TOML templates, removing target cpynodus_ii/*.mpy first.
-                      Target MPY content syncs root `*.py`, board TOML
-                      templates, staged target `lib/`, and
-                      compiled build/firmware/<target>/cpynodus_ii/*.mpy,
-                      removing matching target cpynodus_ii/*.py first. It runs
-                      scripts/nodus_mpy.sh first when artifacts are stale.
+                      All modes copy the four root Python files and board TOML
+                      templates. Full adds the license and repository lib/ to
+                      source firmware. Runtime copies source firmware only.
+                      MPY modes build if needed and copy the compiled modules
+                      and target libraries. Old module formats are removed
+                      after a successful transfer.
   --circuitpython-version VALUE
                       MPY builds only: select 10.3.1 for either MCU, or its
                       default (pico2w=9.2.8, xesp32s3=10.2.1).
                       Uses version-specific 10.3.1 artifacts and libraries.
   --dry-run           Show what would be copied, do not write anything.
   --force             Skip CIRCUITPY path safety guard.
-  --delete            Delete files on destination not present in source set.
+  --delete            Prune obsolete package modules and board TOML templates.
                       Supported only with `--content full`.
   --prune-deprecated  Remove target paths listed in scripts/deprecated_target_files.txt.
   --ota-public-key PATH
@@ -325,39 +324,18 @@ require_circuitpy_path() {
   fi
 }
 
-RSYNC_ARGS=(
-  -av
-  --human-readable
-  --exclude=".git/"
-  --exclude=".pytest_cache/"
-  --exclude="__pycache__/"
-  --exclude=".DS_Store"
-  --exclude="._*"
-  --exclude=".vscode/"
-  --exclude=".gitignore"
-  --exclude="tests/"
-  --exclude="docs/"
-  --exclude="specs/"
-  --exclude="scripts/"
-  --exclude="build/"
-  --exclude="*.md"
-  --exclude="*.txt"
-  --exclude="*.pyc"
-  --exclude="*.pyo"
-  --exclude=".codex_write_test_*.tmp"
-  --exclude="/ota-public-key.json"
-  --exclude="pyproject.toml"
+RSYNC_ARGS=(-av --human-readable)
+# The library tree may include driver data alongside Python and MPY modules.
+LIB_EXCLUDES=(
+  --exclude='.*' --exclude='__pycache__/' --exclude='*.py[co]'
+  --exclude='tests/' --exclude='docs/' --exclude='specs/' --exclude='scripts/'
+  --exclude='build/' --exclude='*.md' --exclude='*.txt' --exclude='pyproject.toml'
 )
 
 if [[ $DRY_RUN -eq 1 ]]; then
   RSYNC_ARGS+=(--dry-run --itemize-changes)
 fi
 
-if [[ $DELETE_MODE -eq 1 ]]; then
-  RSYNC_ARGS+=(--delete)
-fi
-
-SRC="$ROOT_DIR/"
 TARGET_PATH_ONLY="$TARGET"
 if [[ "$TARGET" == *:* ]]; then
   TARGET_PATH_ONLY="${TARGET#*:}"
@@ -389,11 +367,6 @@ if [[ "$CONTENT" != "full" && $DELETE_MODE -eq 1 ]]; then
   exit 2
 fi
 
-run_full_sync() {
-  local destination="$1"
-  rsync "${RSYNC_ARGS[@]}" "$SRC" "$destination"
-}
-
 sync_ota_public_key() {
   local destination="$1"
   local key_rsync_args=(-av --human-readable)
@@ -422,7 +395,6 @@ sync_ota_public_key() {
 }
 
 find_mpy_rebuild_reason() {
-  local src=""
   local rel_path=""
   local artifact=""
   local source_version=""
@@ -461,8 +433,7 @@ find_mpy_rebuild_reason() {
     return 0
   fi
 
-  while IFS= read -r -d '' src; do
-    rel_path="${src#$ROOT_DIR/}"
+  while IFS= read -r -d '' rel_path; do
     artifact="$MPY_TARGET_ROOT/${rel_path%.py}.mpy"
 
     if [[ ! -f "$artifact" ]]; then
@@ -470,11 +441,11 @@ find_mpy_rebuild_reason() {
       return 0
     fi
 
-    if [[ "$src" -nt "$artifact" ]]; then
+    if [[ "$ROOT_DIR/$rel_path" -nt "$artifact" ]]; then
       echo "source newer than MPY artifact for $rel_path"
       return 0
     fi
-  done < <(find "$ROOT_DIR/cpynodus_ii" -type f -name '*.py' -print0)
+  done < "$PLAN_DIR/sources"
 }
 
 run_mpy_build_if_needed() {
@@ -503,7 +474,6 @@ run_mpy_build_if_needed() {
 }
 
 validate_mpy_build() {
-  local src=""
   local rel_path=""
   local artifact=""
   local metadata_reason=""
@@ -524,8 +494,7 @@ validate_mpy_build() {
     exit 1
   fi
 
-  while IFS= read -r -d '' src; do
-    rel_path="${src#$ROOT_DIR/}"
+  while IFS= read -r -d '' rel_path; do
     artifact="$MPY_TARGET_ROOT/${rel_path%.py}.mpy"
     count=$((count + 1))
 
@@ -535,11 +504,11 @@ validate_mpy_build() {
       continue
     fi
 
-    if [[ "$src" -nt "$artifact" ]]; then
+    if [[ "$ROOT_DIR/$rel_path" -nt "$artifact" ]]; then
       echo "Stale MPY artifact for $rel_path: ${artifact#$ROOT_DIR/}" >&2
       stale=1
     fi
-  done < <(find "$ROOT_DIR/cpynodus_ii" -type f -name '*.py' -print0)
+  done < "$PLAN_DIR/sources"
 
   if [[ $count -eq 0 ]]; then
     echo "No cpynodus_ii source modules found to validate for --content mpy." >&2
@@ -645,191 +614,139 @@ clear_postmortem_logs() {
   done
 }
 
-remove_mpy_shadow_py_targets() {
-  local destination="$1"
-  local artifact=""
-  local rel_path=""
-  local py_rel_path=""
-  local target_ref=""
+# NUL-delimited inventories are shared by local and SSH transfers. The source
+# package defines module membership even when a build tree contains old MPYs.
+PLAN_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$PLAN_DIR"' EXIT
 
-  while IFS= read -r -d '' artifact; do
-    rel_path="${artifact#$MPY_TARGET_ROOT/}"
-    py_rel_path="${rel_path%.mpy}.py"
+build_file_lists() (
+  cd "$ROOT_DIR"
+  local path module_ext=py shadow_ext=mpy
+  if [[ "$CONTENT" == *-mpy ]]; then
+    module_ext=mpy
+    shadow_ext=py
+  fi
+  for path in boot.py code.py safemode.py dataclasses.py; do
+    if [[ -f "$path" ]]; then printf '%s\0' "$path"; fi
+  done > "$PLAN_DIR/common"
+  if [[ "$CONTENT" == full && -f LICENSE ]]; then
+    printf 'LICENSE\0' >> "$PLAN_DIR/common"
+  fi
+  for path in boards/settings.toml.def boards/*/templates/*.toml.def; do
+    if [[ -f "$path" ]]; then printf '%s\0' "$path"; fi
+  done > "$PLAN_DIR/templates"
+  cat "$PLAN_DIR/templates" >> "$PLAN_DIR/common"
 
-    if ! validate_manifest_entry "$py_rel_path"; then
-      echo "Skipping invalid MPY shadow target path: $py_rel_path" >&2
-      continue
-    fi
+  if [[ -d cpynodus_ii ]]; then
+    find cpynodus_ii \( -name '.*' -o -name __pycache__ \) -prune -o \
+      -type f -name '*.py' -print0
+  fi > "$PLAN_DIR/sources"
+  : > "$PLAN_DIR/shadows"
+  while IFS= read -r -d '' path; do
+    printf '%s\0' "${path%.py}.$module_ext"
+    printf '%s\0' "${path%.py}.$shadow_ext" >> "$PLAN_DIR/shadows"
+  done < "$PLAN_DIR/sources" > "$PLAN_DIR/package"
+  if [[ ! -s "$PLAN_DIR/common" && ! -s "$PLAN_DIR/package" ]]; then
+    echo "No firmware files found in $ROOT_DIR" >&2
+    exit 1
+  fi
+)
 
-    target_ref="${destination%/}/$py_rel_path"
-
-    if [[ "$TARGET" == *:* ]]; then
-      if [[ $DRY_RUN -eq 1 ]]; then
-        echo "Would remove remote MPY-shadowed source if present: $target_ref"
-      else
-        ssh "${TARGET%%:*}" "TARGET_PATH=$(remote_shell_quote "${TARGET_PATH_ONLY%/}/$py_rel_path"); if [ -f \"\$TARGET_PATH\" ]; then rm -f -- \"\$TARGET_PATH\" && echo \"Removed remote MPY-shadowed source: \$TARGET_PATH\"; fi"
-      fi
-    else
-      if [[ $DRY_RUN -eq 1 ]]; then
-        if [[ -f "$target_ref" ]]; then
-          echo "Would remove local MPY-shadowed source: $target_ref"
-        else
-          echo "Would remove local MPY-shadowed source if present: $target_ref"
-        fi
-      else
-        if [[ -f "$target_ref" ]]; then
-          rm -f -- "$target_ref"
-          echo "Removed local MPY-shadowed source: $target_ref"
-        fi
-      fi
-    fi
-  done < <(find "$MPY_BUILD_ROOT" -type f -name '*.mpy' -print0)
-}
-
-remove_runtime_shadow_mpy_targets() {
-  local destination="$1"
-  local package_ref="${destination%/}/cpynodus_ii"
-  local found=0
-  local target_ref=""
-
+# Run relative to the destination so paths with spaces or shell metacharacters
+# stay data. A preview of a new destination has nothing to clean.
+at_destination() {
+  local command="$1"
   if [[ "$TARGET" == *:* ]]; then
-    if [[ $DRY_RUN -eq 1 ]]; then
-      echo "Would remove remote runtime MPY files if present under: $package_ref"
-    else
-      ssh "${TARGET%%:*}" "TARGET_PATH=$(remote_shell_quote "${TARGET_PATH_ONLY%/}/cpynodus_ii"); if [ -d \"\$TARGET_PATH\" ]; then find \"\$TARGET_PATH\" -type f -name '*.mpy' -print -exec rm -f -- {} \\; | while IFS= read -r path; do echo \"Removed remote runtime MPY: \$path\"; done; fi"
-    fi
-    return 0
-  fi
-
-  if [[ ! -d "$package_ref" ]]; then
-    if [[ $DRY_RUN -eq 1 ]]; then
-      echo "Would remove local runtime MPY files if present under: $package_ref"
-    fi
-    return 0
-  fi
-
-  while IFS= read -r -d '' target_ref; do
-    found=1
-    if [[ $DRY_RUN -eq 1 ]]; then
-      echo "Would remove local runtime MPY: $target_ref"
-    else
-      rm -f -- "$target_ref"
-      echo "Removed local runtime MPY: $target_ref"
-    fi
-  done < <(find "$package_ref" -type f -name '*.mpy' -print0)
-
-  if [[ $DRY_RUN -eq 1 && $found -eq 0 ]]; then
-    echo "No local runtime MPY files found under: $package_ref"
+    local dir
+    dir="$(remote_shell_quote "$TARGET_PATH_ONLY")"
+    ssh "${TARGET%%:*}" "if [ $DRY_RUN = 1 ] && [ ! -d $dir ]; then exit 0; fi; cd -- $dir || exit 1; $command"
+  elif [[ -d "$TARGET" ]]; then
+    (cd -- "$TARGET" && sh -ec "$command")
+  elif [[ $DRY_RUN -eq 0 ]]; then
+    echo "Deployment target unavailable: $TARGET" >&2
+    return 1
   fi
 }
 
-run_runtime_sync() {
-  local destination="$1"
-  local root_runtime_files=()
-  local f
-
-  for f in \
-    "$ROOT_DIR/boot.py" \
-    "$ROOT_DIR/code.py" \
-    "$ROOT_DIR/safemode.py" \
-    "$ROOT_DIR/dataclasses.py"; do
-    if [[ -f "$f" ]]; then
-      root_runtime_files+=("$f")
-    fi
-  done
-
-  if [[ ${#root_runtime_files[@]} -eq 0 && ! -d "$ROOT_DIR/boards" && ! -d "$ROOT_DIR/cpynodus_ii" ]]; then
-    echo "No runtime deployable files found in $ROOT_DIR" >&2
-    exit 1
+clean_package_and_templates() {
+  local path operation=remove
+  local list="$PLAN_DIR/shadows"
+  if [[ $DELETE_MODE -eq 1 ]]; then
+    list="$PLAN_DIR/obsolete"
+    # These are the only device paths owned by full --delete. In particular,
+    # lib/ is shared with the operator and the drive root holds live state.
+    at_destination '
+      set -e
+      if [ -d cpynodus_ii ]; then
+        find cpynodus_ii \( -name ".*" -o -name __pycache__ \) -prune -o \
+          -type f \( -name "*.py" -o -name "*.mpy" \) -print0
+      fi
+      if [ -d boards ]; then
+        find boards -name ".*" -prune -o -type f \
+          \( -path boards/settings.toml.def -o -path "boards/*/templates/*.toml.def" \) -print0
+      fi' > "$PLAN_DIR/installed"
+    while IFS= read -r -d '' path; do
+      validate_manifest_entry "$path" || continue
+      case "$path" in
+        cpynodus_ii/*.py|cpynodus_ii/*.mpy)
+          [[ -s "$PLAN_DIR/package" ]] || continue ;;
+        boards/*)
+          [[ -s "$PLAN_DIR/templates" ]] || continue
+          [[ "$path" == boards/settings.toml.def || "$path" =~ ^boards/[^/]+/templates/[^/]+\.toml\.def$ ]] || continue ;;
+        *) continue ;;
+      esac
+      if [[ "$path" == *.mpy || ! -f "$ROOT_DIR/$path" ]]; then
+        printf '%s\0' "$path"
+      fi
+    done < "$PLAN_DIR/installed" > "$list"
   fi
-
-  if [[ ${#root_runtime_files[@]} -gt 0 ]]; then
-    rsync "${RSYNC_ARGS[@]}" "${root_runtime_files[@]}" "$destination"
-  fi
-
-  if [[ -d "$ROOT_DIR/boards" ]]; then
-    rsync "${RSYNC_ARGS[@]}" "$ROOT_DIR/boards/" "$destination/boards/"
-  fi
-
-  if [[ -d "$ROOT_DIR/cpynodus_ii" ]]; then
-    remove_runtime_shadow_mpy_targets "$destination"
-    rsync "${RSYNC_ARGS[@]}" "$ROOT_DIR/cpynodus_ii/" "$destination/cpynodus_ii/"
-  fi
-
+  [[ -s "$list" ]] || return 0
+  if [[ $DRY_RUN -eq 1 ]]; then operation=preview; fi
+  local remove_files='
+    for path do
+      if [ -f "$path" ]; then
+        if [ "$0" = preview ]; then
+          printf "Would remove %s\n" "$path"
+        else
+          rm -f -- "$path"
+          printf "Removed %s\n" "$path"
+        fi
+      fi
+    done'
+  at_destination "xargs -0 sh -ec $(remote_shell_quote "$remove_files") $operation" < "$list"
 }
 
-run_mpy_sync() {
-  local destination="$1"
-  local root_runtime_files=()
-  local f
-
+DEST="${TARGET%/}/"
+echo "Deploying to $TARGET ($DEPLOY_MODE, content=$CONTENT)"
+build_file_lists
+if [[ "$CONTENT" == *-mpy ]]; then
   run_mpy_build_if_needed
-  if [[ $MPY_REBUILD_DEFERRED -eq 0 ]]; then
-    validate_mpy_build
-  else
-    echo "Skipping strict MPY validation because dry-run did not rebuild artifacts."
-  fi
-
-  for f in \
-    "$ROOT_DIR/boot.py" \
-    "$ROOT_DIR/code.py" \
-    "$ROOT_DIR/safemode.py" \
-    "$ROOT_DIR/dataclasses.py"; do
-    if [[ -f "$f" ]]; then
-      root_runtime_files+=("$f")
-    fi
-  done
-
-  if [[ ${#root_runtime_files[@]} -eq 0 && ! -d "$ROOT_DIR/boards" && ! -d "$MPY_BUILD_ROOT" && ! -d "$MPY_LIB_ROOT" ]]; then
-    echo "No MPY deployable files found in $ROOT_DIR" >&2
-    exit 1
-  fi
-
-  if [[ ${#root_runtime_files[@]} -gt 0 ]]; then
-    rsync "${RSYNC_ARGS[@]}" "${root_runtime_files[@]}" "$destination"
-  fi
-
-  if [[ -d "$ROOT_DIR/boards" ]]; then
-    rsync "${RSYNC_ARGS[@]}" "$ROOT_DIR/boards/" "$destination/boards/"
-  fi
-
-  if [[ -d "$MPY_BUILD_ROOT" && $MPY_REBUILD_DEFERRED -eq 0 ]]; then
-    remove_mpy_shadow_py_targets "$destination"
-
-    rsync "${RSYNC_ARGS[@]}" "$MPY_BUILD_ROOT/" "$destination/cpynodus_ii/"
-  elif [[ $MPY_REBUILD_DEFERRED -eq 1 ]]; then
-    echo "Would sync compiled package after MPY build: ${MPY_BUILD_ROOT#$ROOT_DIR/}/ -> $destination/cpynodus_ii/"
-  fi
-
-  if [[ -d "$MPY_LIB_ROOT" && $MPY_REBUILD_DEFERRED -eq 0 ]]; then
-    rsync "${RSYNC_ARGS[@]}" "$MPY_LIB_ROOT/" "$destination/lib/"
-  elif [[ $MPY_REBUILD_DEFERRED -eq 1 ]]; then
-    echo "Would sync staged target libraries after MPY build: ${MPY_LIB_ROOT#$ROOT_DIR/}/ -> $destination/lib/"
-  fi
-}
-
-if [[ "$TARGET" == *:* ]]; then
-  DEST="$TARGET/"
-  echo "Deploying to remote target ($DEPLOY_MODE, content=$CONTENT): $TARGET"
-  case "$CONTENT" in
-    runtime) run_runtime_sync "$DEST" ;;
-    *-mpy) run_mpy_sync "$DEST" ;;
-    *) run_full_sync "$DEST" ;;
-  esac
-else
-  if [[ ! -d "$TARGET" ]]; then
-    mkdir -p "$TARGET"
-  fi
-  DEST="$TARGET/"
-  echo "Deploying to local target ($DEPLOY_MODE, content=$CONTENT): $TARGET"
-  case "$CONTENT" in
-    runtime) run_runtime_sync "$DEST" ;;
-    *-mpy) run_mpy_sync "$DEST" ;;
-    *) run_full_sync "$DEST" ;;
-  esac
+  if [[ $MPY_REBUILD_DEFERRED -eq 0 ]]; then validate_mpy_build; fi
 fi
+if [[ "$TARGET" != *:* && $DRY_RUN -eq 0 ]]; then mkdir -p -- "$TARGET"; fi
 
+if [[ -s "$PLAN_DIR/common" ]]; then
+  rsync "${RSYNC_ARGS[@]}" --from0 --files-from="$PLAN_DIR/common" "$ROOT_DIR/" "$DEST"
+fi
+package_root="$ROOT_DIR"
+library_root=""
+case "$CONTENT" in
+  full) library_root="$ROOT_DIR/lib" ;;
+  *-mpy) package_root="$MPY_TARGET_ROOT"; library_root="$MPY_LIB_ROOT" ;;
+esac
+if [[ $MPY_REBUILD_DEFERRED -eq 1 ]]; then
+  echo "Would sync compiled package after MPY build: $MPY_BUILD_ROOT/ -> ${DEST}cpynodus_ii/"
+  echo "Would sync staged target libraries after MPY build: $MPY_LIB_ROOT/ -> ${DEST}lib/"
+else
+  if [[ -n "$library_root" && -d "$library_root" ]]; then
+    rsync "${RSYNC_ARGS[@]}" "${LIB_EXCLUDES[@]}" "$library_root/" "${DEST}lib/"
+  fi
+  if [[ -s "$PLAN_DIR/package" ]]; then
+    rsync "${RSYNC_ARGS[@]}" --checksum --from0 --files-from="$PLAN_DIR/package" "$package_root/" "$DEST"
+  fi
+fi
 sync_ota_public_key "$DEST"
+if [[ $MPY_REBUILD_DEFERRED -eq 0 ]]; then clean_package_and_templates; fi
 
 if [[ $PRUNE_DEPRECATED -eq 1 ]]; then
   prune_deprecated_targets "$DEST"
