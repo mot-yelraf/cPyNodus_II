@@ -3391,3 +3391,88 @@ def test_metadata_serialization_memory_failure_preserves_queued_work(monkeypatch
     assert result.phase == "error"
     assert "allocation failed" in result.errors[0]
     assert transport.published_messages == [queued]
+
+
+@pytest.mark.parametrize("reader", ["poll", "suback"])
+@pytest.mark.parametrize("fault", ["size", "deadline"])
+def test_raw_receives_bound_packet_size_and_elapsed_time(monkeypatch, reader, fault):
+    clock = [10.0]
+    remaining = mqtt_client_module.MQTT_MAX_RECEIVE_BYTES + 1
+    incoming = bytearray([0x30, remaining % 128 + 128, remaining // 128])
+    if fault == "deadline":
+        incoming = bytearray(b"\x90\x03\x00\x01\x00")
+
+    class FragmentedSocket:
+        def recv(self, nbytes):
+            if fault == "deadline":
+                clock[0] += 0.45
+            assert incoming
+            return bytes([incoming.pop(0)])
+
+    monkeypatch.setattr(mqtt_client_module.time, "monotonic", lambda: clock[0])
+    with pytest.raises(OSError, match="too_large|deadline"):
+        if reader == "poll":
+            mqtt_client_module._poll_mqtt_socket_once(
+                FragmentedSocket(), MQTTTransport()
+            )
+        else:
+            mqtt_client_module._read_mqtt_suback(FragmentedSocket(), 1, MQTTTransport())
+
+
+@pytest.mark.parametrize(
+    "with_update,ack_count", [(False, 0), (False, 1), (True, 0), (True, 1), (True, 2)]
+)
+def test_restart_waits_for_confirmed_replies_and_grace(with_update, ack_count):
+    from cpynodus_ii.features.command_intake import process_device_config_message
+    from cpynodus_ii.features.mqtt_restart import PendingRestart
+
+    config = _runtime_config()
+    transport = MQTTTransport()
+    adapter = build_mqtt_client_adapter(
+        config,
+        socket_pool=object(),
+        modules={"mqtt_cls": _PubackSocketPublishMQTTClient},
+    )
+    adapter = connect_mqtt_client(adapter, transport).adapter
+    sock = adapter.client._sock
+    sock.incoming = bytearray(b"\x40\x02\x00\x01\x40\x02\x00\x02"[: 4 * ack_count])
+    transport.publish("unrelated/status", "online")
+    body = (
+        {"updates": [{"section": "Network", "key": "HOSTNAME", "value": "after"}]}
+        if with_update
+        else {}
+    )
+    config.switch.device_id = "switch-test"
+    device = config.sensor.sensor_id or config.switch.device_id
+    command = process_device_config_message(
+        transport,
+        config,
+        topic=f"nodus/{device}/config/set",
+        payload_text=json.dumps(
+            {"message_id": "restart-id", "restart": True, "payload": body}
+        ),
+    )
+    assert command.reboot_requested
+    pending = PendingRestart(command, transport, 10.0)
+    sent = []
+    while transport.published_messages and transport.connected:
+        assert pending.action(transport, 10.0) == "wait"
+        result = sync_transport_to_client(adapter, transport, restart=pending)
+        adapter = result.adapter
+        sent.append((result.topic, result.phase))
+    if ack_count < (2 if with_update else 1):
+        assert sent[-1][1] == "error"
+        assert sent[-1][0].endswith("/meta/patch" if ack_count else "/config/result")
+        assert pending.action(transport, 10.0) == "disconnected"
+        transport.mark_connected()
+        assert pending.action(transport, 14.0) == "disconnected"
+        return
+    assert [topic for topic, phase in sent if phase == "synced"] == [
+        "unrelated/status",
+        f"nodus/{device}/config/ack",
+        f"nodus/{device}/config/result",
+    ] + ([f"nodus/{device}/meta/patch"] if with_update else [])
+    assert pending.sent == (3 if with_update else 2)
+    assert pending.action(transport, 10.0) == "wait"
+    assert pending.action(transport, 11.99) == "wait"
+    assert pending.action(transport, 12.0) == "restart"

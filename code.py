@@ -15,12 +15,7 @@ if getattr(sys.implementation, "name", "") != "circuitpython":
     with open(_stdlib_code, "r", encoding="utf-8") as _handle:
         exec(compile(_handle.read(), _stdlib_code, "exec"), globals(), globals())
 else:
-    import asyncio
-    import sys
     import time
-
-    from cpynodus_ii.core.autoreload import disable_auto_reload
-    from cpynodus_ii.core.reboot_log import append_reboot_traceback
 
     def _stamp():
         try:
@@ -46,8 +41,6 @@ else:
             elapsed = 0
         return "{}s".format(elapsed)
 
-    disable_auto_reload()
-
     def _arm_ota_boot_health():
         from cpynodus_ii.ota.state import (
             FwUpdateState,
@@ -68,22 +61,36 @@ else:
                 state_path,
             )
             return True
-        if phase == "boot_pending":
+        if phase in ("applying", "boot_pending"):
             from cpynodus_ii.ota.http import recover_interrupted_ota_apply
 
             error = recover_interrupted_ota_apply(".")
             if error:
                 raise RuntimeError("ota_boot_rollback_failed:{}".format(error))
             print("{} ota phase=boot_rollback status=restored".format(_stamp()))
+            import supervisor
+
+            supervisor.reload()
+            raise RuntimeError("ota_rollback_reload_returned")
         return False
 
     try:
         ota_first_boot_armed = _arm_ota_boot_health()
+        import asyncio
+
+        from cpynodus_ii.core.autoreload import disable_auto_reload
+
+        disable_auto_reload()
         from cpynodus_ii.app import main
 
         asyncio.run(main(ota_first_boot_armed=ota_first_boot_armed))
     except Exception as exc:
-        append_reboot_traceback(exc)
+        try:
+            from cpynodus_ii.core.reboot_log import append_reboot_traceback
+
+            append_reboot_traceback(exc)
+        except Exception:
+            pass
         print_exception = getattr(sys, "print_exception", None)
         if callable(print_exception):
             print_exception(exc)

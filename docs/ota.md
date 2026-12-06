@@ -401,9 +401,10 @@ requires a fresh MQTT prepare command.
 
 Ready OTA mode waits five minutes for `/ota/begin`. Once staging starts, each
 accepted request refreshes a 15-minute inactivity timer. Expiring either timer,
-or losing the OTA HTTP poll loop, clears the session and reboots to normal
-runtime. This prevents a lost Sensorius job from stranding the device in OTA
-mode.
+or losing the HTTP poll loop before apply, clears the session and reboots to
+normal runtime. Once apply starts, an HTTP fault or a failed final checkpoint
+preserves the journal and backups for boot recovery. Begin and abort requests
+cannot discard an active transaction.
 
 The OTA intent should live outside the normal public config schema, for
 example `/_ota/state.json`, so ordinary configuration remains stable. Keep this
@@ -521,7 +522,8 @@ Nodus uses a journaled single-slot workspace and transactional apply:
    the journaled transaction.
 9. MQTT profiles mark the update `applied` only after the MQTT client
    successfully sends the queued `fwupdate/result`. Non-MQTT profiles mark it
-   applied after their runtime services start.
+   applied when the prior station profile has a usable link and its HTTP
+   listener is ready. AP fallback and failed listener binds leave rollback armed.
 10. Publish `nodus/<device_id>/fwupdate/result` with `phase="applied"`.
 
 Only the most recent backup is retained. The next accepted `/ota/begin` clears
@@ -561,9 +563,11 @@ measure timing and heap on both targets before field deployment. Recovery still
 requires an importable CircuitPython entrypoint and recovery modules, and cannot
 repair a damaged FAT volume or flash chip.
 
-Power loss during phase `applying` is recovered before normal profile startup.
-The retained `boot_pending` phase also provides a one-boot health checkpoint;
-for MQTT profiles that checkpoint requires reconnect and startup publication.
+On entry, `code.py` handles interrupted `applying` and previously armed
+`boot_pending` transactions before importing the application or loading its
+settings. A successful rollback reloads the interpreter to run the restored
+modules. A storage error removing or restoring a live file leaves the
+transaction available for another recovery attempt.
 
 ## Sensorius Flow
 

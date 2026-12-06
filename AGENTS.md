@@ -223,6 +223,14 @@ When changing config schema or adding settings:
 
 When adding a sensor:
 
+- Follow the [sensor extension guide](docs/extending.md#add-a-manually-configured-i2c-sensor).
+  Identify the target boards and whether the device is configured manually,
+  needs factory auto-detection, or extends an existing soil probe variant.
+- For factory auto-detection, review the detection order, address conflicts,
+  default display metrics, and generated live TOML. Obtain operator approval
+  for the startup and persistence changes before editing the runtime.
+- Stage new CircuitPython drivers and their dependencies for each supported
+  target using `scripts/nodus_mpy.sh`.
 - Add any needed config keys to the relevant board-specific
   `sensor_i2c.toml.def` or `sensor_soil.toml.def`.
 - Update config loading in `cpynodus_ii/core/settings.py` and config models in
@@ -230,8 +238,12 @@ When adding a sensor:
 - Implement startup/read behavior in `cpynodus_ii/features/sensor_service.py`
   and hardware binding in `cpynodus_ii/hardware/sensor_adapter.py` when needed.
 - Keep metric names stable and document them in `docs/README.md`,
-  `docs/configuration.md`, and `docs/extending.md`.
-- Add focused host tests.
+  `docs/configuration.md`, and `docs/extending.md`. Check units, display
+  defaults, MQTT payloads, and discovery metadata where applicable.
+- Add focused host tests for successful reads, driver and read failures, and
+  cleanup. Cover generated configuration when adding auto-detection. Have the
+  operator deploy for hardware checks and capture broker-visible output for
+  MQTT validation.
 
 When adding or changing switches:
 

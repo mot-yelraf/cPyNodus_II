@@ -6,8 +6,8 @@ handling for reboot diagnostics.
 
 from cpynodus_ii import __version__
 from cpynodus_ii.core.reboot_log import (
-    append_reboot_reason_traceback,
     append_reboot_traceback,
+    append_recovery_event,
 )
 
 
@@ -54,13 +54,13 @@ def test_append_reboot_traceback_appends_entries(tmp_path):
     assert "ValueError: second" in content
 
 
-def test_append_reboot_reason_traceback_writes_recovery_reason(tmp_path):
+def test_planned_reboot_records_decision(tmp_path):
     log_path = tmp_path / "_reboot.log"
 
-    written = append_reboot_reason_traceback(
+    written = append_recovery_event(
         "mqtt_recovery_timeout",
         path=str(log_path),
-        header="recovery soft reboot: mqtt_recovery_timeout",
+        reboot_kind="soft",
         device_id="co2-ph244",
     )
 
@@ -68,7 +68,8 @@ def test_append_reboot_reason_traceback_writes_recovery_reason(tmp_path):
     content = log_path.read_text(encoding="utf-8")
     assert "=== recovery soft reboot: mqtt_recovery_timeout | ts=" in content
     assert " | version={} | device=co2-ph244 ===".format(__version__) in content
-    assert "RuntimeError: soft reboot requested: mqtt_recovery_timeout" in content
+    assert "boot=" in content and "uptime_s=" in content
+    assert "Traceback" not in content
 
 
 def test_append_reboot_traceback_trims_log_to_max_size(tmp_path):
@@ -159,3 +160,11 @@ def test_append_reboot_traceback_uses_live_config_device_id(tmp_path, monkeypatc
     assert written is True
     content = log_path.read_text(encoding="utf-8")
     assert " | device=co2-ph244 ===" in content
+
+
+def test_traceback_after_interrupted_log_rotation(tmp_path):
+    path = tmp_path / "reboot.log"
+    (tmp_path / "reboot.log.bak").write_text("earlier entry\n")
+    assert append_reboot_traceback(RuntimeError("original fault"), path=str(path))
+    assert "earlier entry" in path.read_text()
+    assert "RuntimeError: original fault" in path.read_text()

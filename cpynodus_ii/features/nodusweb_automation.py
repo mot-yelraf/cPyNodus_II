@@ -179,7 +179,7 @@ class NodusWebAutomationService:
                     break
         return tuple(owners)
 
-    def tick(self, *, now_monotonic, now_epoch=None, metrics=None):
+    def tick(self, *, now_monotonic, now_epoch=None, metrics=None, sensor_fresh=True):
         """Evaluate at most once per cadence without polling sensor hardware."""
         if metrics is not None:
             self.latest_metrics = dict(metrics or {})
@@ -190,6 +190,11 @@ class NodusWebAutomationService:
         errors = []
         for rule in self.rules:
             try:
+                if rule["enabled"] and not sensor_fresh and any(
+                    condition.get("type") == "sensor"
+                    for condition in rule["script"].get("conditions", ())
+                ):
+                    continue
                 matched = bool(rule["enabled"]) and self._rule_matches(
                     rule, now_epoch
                 )

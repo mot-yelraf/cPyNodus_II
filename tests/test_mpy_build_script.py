@@ -427,3 +427,47 @@ def test_deploy_rejects_invalid_version_selection(build_repo, content, version):
     )
     assert result.returncode == 2
     assert not (build_repo / "destination").exists()
+
+
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync unavailable")
+@pytest.mark.parametrize("content", ["full", "runtime", "pico2w-mpy", "xesp32s3-mpy"])
+def test_format_cleanup_waits_for_successful_package_copy(build_repo, content):
+    compiled = content.endswith("-mpy")
+    extension, shadow = ("mpy", "py") if compiled else ("py", "mpy")
+    if compiled:
+        target = content.removesuffix("-mpy")
+        version = "9.2.8" if target == "pico2w" else "10.2.1"
+        built = run_script(
+            build_repo,
+            "nodus_mpy.sh",
+            "--target",
+            target,
+            compiler=make_compiler(build_repo, version),
+        )
+        assert built.returncode == 0, built.stderr
+        # An orphan left in a build tree is outside the release's source list.
+        orphan = build_repo / "build/firmware" / target / "cpynodus_ii/retired.mpy"
+        orphan.write_bytes(b"stale build")
+    destination = build_repo.parent / "target"
+    package = destination / "cpynodus_ii"
+    package.mkdir(parents=True)
+    for stem in ("__init__", "sample", "operator"):
+        (package / f"{stem}.{shadow}").write_bytes(b"previous")
+    # A nonempty directory in place of a module makes a real rsync transfer fail.
+    obstruction = package / f"sample.{extension}"
+    obstruction.mkdir()
+    (obstruction / "contents").touch()
+    args = ("--content", content, "--target", str(destination), "--keep-reboot-log")
+    failed = run_script(build_repo, "deploy_nodus.sh", *args)
+    assert failed.returncode != 0
+    for stem in ("__init__", "sample"):
+        assert (package / f"{stem}.{shadow}").read_bytes() == b"previous"
+    (obstruction / "contents").unlink()
+    obstruction.rmdir()
+    retried = run_script(build_repo, "deploy_nodus.sh", *args)
+    assert retried.returncode == 0, retried.stderr
+    for stem in ("__init__", "sample"):
+        assert (package / f"{stem}.{extension}").is_file()
+        assert not (package / f"{stem}.{shadow}").exists()
+    assert (package / f"operator.{shadow}").is_file()
+    assert not (package / "retired.mpy").exists()

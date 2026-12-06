@@ -39,7 +39,11 @@ per-channel five-second manual guard.
 The evaluator runs in the existing cooperative main loop at most once every
 five seconds. It adds no task, sensor poll, socket, MQTT subscription, or MQTT
 publish. Sensor conditions consume the latest successful sample from the
-existing 60-second NodusWeb cadence.
+existing 60-second NodusWeb cadence. A failed read or a sample older than
+60 seconds suspends each rule containing a sensor condition. The relay holds
+its current state until a fresh sample arrives. Time-only and timer-only
+rules keep running. Repeated sensor-not-found errors use the same bounded
+sensor reinitialization and reset policy as the MQTT profiles.
 
 To preserve Pico2 W heap headroom, one device accepts at most 12 rules, 12
 conditions per rule, four actions per rule, and 1,536 serialized script bytes.

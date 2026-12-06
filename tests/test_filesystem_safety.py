@@ -505,3 +505,66 @@ def test_log_trim_reads_only_bounded_tail(tmp_path, monkeypatch):
     assert reads == [128]
     assert path.stat().st_size <= 128
     assert b"recent detail" in path.read_bytes()
+
+
+def test_bootstrap_stat_io_error_preserves_live_and_backup(tmp_path, monkeypatch):
+    live = tmp_path / "settings.toml"
+    backup = tmp_path / "settings.toml.bak"
+    live.write_text('[Network]\nHOSTNAME = "live"\n')
+    backup.write_text('[Network]\nHOSTNAME = "old"\n')
+    stat = os.stat
+
+    def fail_live(path, *args, **kwargs):
+        if str(path) == str(live):
+            raise OSError(5, "read failed")
+        return stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "stat", fail_live)
+        with pytest.raises(OSError, match="read failed"):
+            Settings.bootstrap_factory_defaults(tmp_path)
+    assert '"live"' in live.read_text()
+    assert '"old"' in backup.read_text()
+
+
+def test_rollback_keeps_journal_if_new_file_cannot_be_removed(tmp_path, monkeypatch):
+    live = tmp_path / "added.mpy"
+    live.write_bytes(b"new")
+    workspace = tmp_path / "_ota"
+    state = str(workspace / "state.json")
+    save_ota_state(FwUpdateState(phase="applying"), state)
+    ota_http._write_json_file(str(workspace / "manifest.json"), {"files": []})
+    ota_http._write_json_file(
+        str(workspace / "transaction.json"), {"paths": [live.name], "existing": []}
+    )
+    remove = os.remove
+
+    def fail_unlink(path):
+        if str(path) == str(live):
+            raise OSError(5, "unlink failed")
+        return remove(path)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "remove", fail_unlink)
+        assert (
+            ota_http.recover_interrupted_ota_apply(tmp_path) == "apply_rollback_failed"
+        )
+    assert live.exists() and (workspace / "transaction.json").exists()
+    assert ota_http.recover_interrupted_ota_apply(tmp_path) == ""
+    assert not live.exists()
+
+
+def test_ota_checkpoint_sync_failure_restores_applying_marker(tmp_path, monkeypatch):
+    path = str(tmp_path / "state.json")
+    save_ota_state(FwUpdateState(phase="applying"), path)
+    calls = []
+
+    def sync():
+        calls.append(1)
+        if len(calls) == 3:
+            raise OSError(5, "final sync failed")
+
+    monkeypatch.setattr(os, "sync", sync)
+    with pytest.raises(OSError, match="final sync failed"):
+        save_ota_state(FwUpdateState(phase="applied_pending_boot"), path)
+    assert load_ota_state(path).phase == "applying"

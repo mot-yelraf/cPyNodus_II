@@ -159,11 +159,15 @@ Notes:
   comparison reads existing files from the device. Cleanup options and the
   default postmortem log cleanup still apply. Use `--keep-reboot-log` to retain
   those logs.
-- The script excludes development files (`tests/`, `docs/`, `.git/`, caches, etc.).
-- `--content` options are `full` (default), `runtime`, `pico2w-mpy`, or
-  `xesp32s3-mpy`. `mpy` remains a compatibility alias for `pico2w-mpy`.
-- `runtime` syncs `boot.py`, `safemode.py`, `code.py`, `dataclasses.py`, board TOML
-  templates, and `cpynodus_ii/`. It does not manage CircuitPython libraries.
+- All modes copy `boot.py`, `code.py`, `safemode.py`, `dataclasses.py`,
+  `boards/settings.toml.def`, and the board-specific `boards/*/templates/*.toml.def`.
+  The script discovers firmware modules from the current `cpynodus_ii/**/*.py`
+  sources. New modules are included automatically.
+- `full` (default) copies source modules, `LICENSE`, and the contents of the
+  repository's `lib/` when available. `runtime` copies source modules and
+  leaves library installation to the operator. For a factory board that needs
+  dependencies, use `pico2w-mpy` or `xesp32s3-mpy`. The `mpy` alias selects
+  `pico2w-mpy`.
 - Target MPY deploys require a complete, current
   `build/firmware/<target>/cpynodus_ii/` tree plus staged
   `build/firmware/<target>/lib/` dependencies and
@@ -194,21 +198,25 @@ Notes:
   retain their verified target versions; this option does not migrate OTA.
   Compiler version checks also accept the existing local `-dirty` build suffix
   for the selected release; the full compiler banner remains in `BUILD_INFO`.
-- Target MPY deploys sync root startup files, board TOML templates, compiled
-  `.mpy` files, and the target library tree. Before copying
-  the compiled package, deploy removes matching `cpynodus_ii/*.py` files from
-  the target so CircuitPython imports the `.mpy` modules.
+- Target MPY deploys copy the matching compiled artifact for each source
+  module and the selected build's staged libraries, including library data.
+  After all requested transfers succeed, deploy removes each package module's
+  old format (`.py` or `.mpy`). A failed copy leaves the old format available
+  and a successful retry finishes the cleanup. Drive writes are in place, so
+  an interrupted deployment can still contain a mix of firmware versions.
 - MPY deploy can be used on a factory CircuitPython board with no existing Nodus
   firmware. It installs the compiled Nodus package plus the root startup files,
   `boards/` TOML templates, and library dependencies needed for first boot.
-- Active target TOML files such as `settings.toml`, `sensor_i2c.toml`,
-  `sensor_soil.toml`, and `switch.toml` are not part of `runtime` or MPY
-  deploy content and remain intact.
+- Live settings, automations, onboarding state, and the private `_ota/`
+  recovery directory are device-owned in every mode. Use `--ota-public-key`
+  to provision or replace the device trust key.
 - On macOS, deploy sets `COPYFILE_DISABLE=1` and `COPY_EXTENDED_ATTRIBUTES_DISABLE=1` to prevent `._*` sidecar files on CIRCUITPY.
 - In `drive` mode, the target path must contain `CIRCUITPY` (override with `--force`).
 - `--mode` options are `auto` (default), `drive`, or `staging`.
-- Use `--delete` if you want files removed from target when no longer present in this repo.
-- `--delete` is supported only with `--content full`.
+- `full --delete` also prunes obsolete `.py` and `.mpy` modules under
+  `cpynodus_ii/` and obsolete board TOML templates. Other device files,
+  including operator-installed libraries under `lib/`, stay in place. Use
+  `--dry-run` to preview copies and removals.
 - Use `--prune-deprecated` to remove only the target paths listed in `scripts/deprecated_target_files.txt`.
 - Deploy removes target `_reboot.log` and `_recovery.log` by default so old postmortem records do not survive firmware updates; use `--keep-reboot-log` to preserve them.
 
@@ -745,8 +753,25 @@ persists `SWITCH_#_LAST_STATE` when the filesystem is writable.
   hard reset. Only a fully operational generation or true power-on clears the
   warm-attempt counter.
 - **AP recovery policy**: if startup cannot join the configured station network, Nodus falls back into AP recovery mode and soft reboots again after 10 minutes of idle AP uptime.
-- **Restart policy**: `nodusweb` can use soft reload for ordinary runtime restarts; MQTT profiles and persistent recovery faults use hard reset paths when needed to clear board radio/socket state, especially on Pico2 W.
-- **Recovery diagnostics**: when the filesystem is writable, formal recovery phase changes and recovery actions are appended to `/_recovery.log` with timestamp, firmware version, and device ID headers. The file is capped at 10 KB for USB-powered postmortems.
+- A device MQTT restart waits for broker confirmation of the result and any
+  config patch, then gives subscribers at least two seconds after queue drain
+  before resetting. A failed confirmation cancels the requested restart.
+  NodusWeb supports soft reload for ordinary runtime restarts. MQTT profiles
+  use a hard reset for the requested restart.
+- On writable filesystems, `/_recovery.log` records phase changes and recovery
+  actions. `/_reboot.log` records the selected soft or hard reboot and its
+  reason. Unhandled exceptions include their original traceback. Each live log
+  is capped at 10 KiB.
+- Match `boot` across the two logs and compare `uptime_s` within that boot.
+  It counts monotonic seconds since the firmware loaded its diagnostic module,
+  including time before the wall clock synchronizes. A reload starts a new ID.
+- For an MQTT rebuild or reboot, read `op`, `topic`, `elapsed_ms`, and `error`
+  for the failing operation. `close` reports the observed socket cleanup result.
+  `attempt` is the recovery failure count and `gen` is the connection generation.
+  A different earlier error observed in the same recovery episode appears as
+  `first_error`. The operational checkpoint clears this diagnostic history.
+  A duration or count of `-1` means unavailable. `close=unobserved` means
+  cleanup had supplied no result when the decision was recorded.
 
 ## Web Server
 
@@ -815,6 +840,7 @@ persists `SWITCH_#_LAST_STATE` when the filesystem is writable.
 - `docs/configuration.md`: configuration files and keys
 - `docs/onboarding.md`: AP provisioning behavior
 - `docs/mqtt.md`: topics and Home Assistant notes
+- [MQTT over Wi-Fi on a dual-homed Raspberry Pi](./mqtt_broker_dual_homed_rpi.md)
 - `docs/weewx_install.md`: step-by-step WeeWX installation and replacement
 - `docs/weewx.md`: detailed WeeWX integration reference
 - `docs/pinout.md`: Nodus board pin mappings

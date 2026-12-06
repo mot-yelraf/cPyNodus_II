@@ -1,175 +1,149 @@
 # Extending cPyNodus_II
 
-This project is meant to be hackable by makers, educators, and students. The
-main idea is simple: configuration tells Nodus what kind of sensor is attached,
-the hardware layer opens the bus, and the sensor service starts the driver and
-turns driver readings into Nodus metric names.
+Configuration selects the sensor, the hardware adapter opens the bus, and the
+sensor service starts the driver and returns readings under stable Nodus metric
+names. The same snapshots feed NodusWeb and the MQTT publish path.
 
-The current sensor startup path is:
+Before editing, follow the contract review in [AGENTS.md](../AGENTS.md#start-here).
+Factory auto-detection changes startup and configuration persistence. Obtain
+operator approval for that behavior before editing the runtime. The operator
+handles deployment and changes to the mounted device volume.
 
-1. `sensor_i2c.toml` or `sensor_soil.toml` describes the attached sensor.
-2. `cpynodus_ii/core/settings.py` reads the TOML into a normalized
-   `RuntimeConfig`.
-3. `cpynodus_ii/features/sensor.py` checks that the required settings exist.
-4. `cpynodus_ii/hardware/sensor_adapter.py` opens the I2C or UART bus.
-5. `cpynodus_ii/features/sensor_service.py` imports the driver, creates the
-   driver object, reads values, applies calibration, and returns metric names.
-6. The normal publish path sends those metrics to the web UI and MQTT.
+## Add a Manually Configured I2C Sensor
 
-There is no `sensor_modules/` folder and no `cPySensorFactory` in
-`cPyNodus_II`.
+Use the existing single-sensor AHT10/AHT20 path (`DEVICE = "aht"`) as the
+reference for a new driver.
 
-## Add a New I2C Sensor
+1. **Stage the driver.** Add the CircuitPython driver and any missing dependencies
+   to `LIB_MANIFEST` in [scripts/nodus_mpy.sh](../scripts/nodus_mpy.sh).
+   AHTx0 uses `adafruit_ahtx0.mpy`. Check the selected bundles in the sibling
+   `mcu_libs` checkout and build each supported target with
+   `scripts/nodus_mpy.sh --target <target>`. The verified defaults are Pico2 W
+   with CircuitPython 9.2.8 and XIAO ESP32-S3 Sense with 10.2.1. Confirm the
+   driver and dependencies are present under `build/firmware/<target>/lib/`.
 
-Start with an I2C sensor if you are adding a small breakout board. Most
-Adafruit and community CircuitPython drivers fit this pattern.
-
-1. Add the CircuitPython driver to the target library staging set.
-
-   Add the dependency path to `LIB_MANIFEST` in `scripts/nodus_mpy.sh` so the
-   right 9.x or 10.x bundle copy is staged under
-   `build/firmware/<target>/lib/`. Also include any required dependency
-   libraries in `~/Projects/mcu_libs`. Keep the driver set small because board
-   heap and filesystem space are still constrained.
-
-2. Choose a short `DEVICE` name.
-
-   The `DEVICE` value is the internal sensor type key. Existing examples are
-   `aht`, `apvpd_aht`, `aqi`, `co2`, `lux`, `avpd`, `apvpd`, and `soil`.
-   Retained `meta` and `/itaot-meta` may also expose a concrete hardware family
-   through `sensor.hardware`; update `DetectedSensor.hardware` when a new
-   logical device needs to report a Sensorius-visible hardware type.
-
-   Use a short lowercase name, for example:
+2. **Configure the device.** Have the operator copy the matching board template
+   to the live root `sensor_i2c.toml` and set the applicable sections. This
+   excerpt configures AHTx0 on the first Pico2 W I2C bus.
 
    ```toml
    [Sensor]
-   DEVICE = "uv"
-   SENSOR_ID = "uv-classroom-1"
-   LOCATION = "Classroom"
-   ```
-
-3. Add the sensor settings to the board-specific `sensor_i2c.toml.def`.
-
-   Most I2C sensors need only the existing `[Sensor]`, `[I2Cbus]`,
-   `[Calibration]`, and `[Display]` sections in
-   `boards/<target>/templates/sensor_i2c.toml.def`. Set an example address and
-   useful display metrics:
-
-   ```toml
-   [Sensor]
-   DEVICE = "uv"
+   DEVICE = "aht"
 
    [I2Cbus]
+   I2C_BUS = 0
    I2C_SCL = "GP1"
    I2C_SDA = "GP0"
-   I2C_ADDR = 0x10
+   I2C_ADDR = 56 # 0x38
 
    [Display]
-   METRIC_1 = "UV Index"
-   METRIC_2 = "Visible Light"
+   METRIC_1 = "Temperature"
+   METRIC_2 = "Rel-Humidity"
    ```
 
-   If the sensor needs new calibration fields, add them under
-   `[Calibration.Device]`. Then update `SensorCalibration` and
-   `Settings._detect_sensor()` so those fields are loaded.
+   Use `SCL` and `SDA` for the XIAO default bus. On the second Pico2 W bus,
+   use `I2C_BUS = 1`, SCL `GP3`, and SDA `GP2`. See the [board pinouts](pinout.md).
+   Keep the board templates generic. Add new schema keys or supported device
+   comments when needed. Put sensor-specific values in the live file or in
+   factory detection defaults.
 
-4. Start the driver in `cpynodus_ii/features/sensor_service.py`.
+3. **Reuse config loading and binding.** `Settings._detect_sensor()` in
+   [settings.py](../cpynodus_ii/core/settings.py) loads a nonempty I2C `DEVICE`
+   and the bus settings into `DetectedSensor`.
+   [plan_sensor_initialization()](../cpynodus_ii/features/sensor.py) checks the
+   pins and address, and [bind_sensor_hardware()](../cpynodus_ii/hardware/sensor_adapter.py)
+   opens the bus. A new driver on an existing bus with the same config fields
+   can reuse these steps. Extend the loader and the models in
+   [config.py](../cpynodus_ii/core/config.py) if the sensor needs new fields,
+   such as calibration values under `[Calibration.Device]`.
 
-   Add a branch to `_start_i2c_sensor_service()`. This is where Nodus imports
-   the driver from the deployed CircuitPython `lib/` directory and creates the
-   driver object on the already-open I2C bus.
+4. **Start the driver and read a snapshot.** In
+   [sensor_service.py](../cpynodus_ii/features/sensor_service.py), add the device
+   branch in `_start_i2c_sensor_service()`. Follow AHTx0's lazy `_load_module()`
+   call, missing-driver error, and constructor using the bound transport and
+   configured address. Put the matching read branch in
+   `_read_ready_sensor_snapshot()`. The public `read_sensor_snapshot()`
+   handles failure reporting. AHTx0 applies temperature and humidity offsets,
+   omits unavailable values with `_compact_metrics()`, and returns through
+   `_ready_sensor_snapshot()`, which reports an error for an empty result.
+   Keep bus fallback and teardown in the existing service path.
+   Use [derived_metrics.py](../cpynodus_ii/features/derived_metrics.py) when
+   calculated values are needed.
 
-   ```python
-   if device == "uv":
-       module = _load_module("adafruit_example_sensor", modules, "missing_adafruit_example_sensor")
-       if module is None:
-           return _sensor_service_error(device, sensor.interface, transport, "missing_adafruit_example_sensor")
-       driver = module.ExampleSensor(transport, address=sensor.i2c.address)
-       return SensorService(
-           phase="ready",
-           device=device,
-           interface=sensor.interface,
-           driver_kind="adafruit_example_sensor",
-           driver=driver,
-           transport=transport,
-           errors=(),
-       )
-   ```
+5. **Check the public metrics.** Document stable names and units in
+   [Supported Sensor Types and Metrics](README.md#supported-sensor-types-and-metrics)
+   and update the [configuration reference](configuration.md) for the new
+   `DEVICE` and any new fields. Check display defaults and the MQTT data payload
+   for the new keys. For Home Assistant, check units, device class, and state class
+   in `build_homeassistant_discovery_plan()` in
+   [payloads.py](../cpynodus_ii/features/payloads.py). Update
+   `DetectedSensor.hardware` if the concrete hardware family should appear in
+   retained `meta` and `/itaot-meta`. Keep externally visible changes aligned
+   with the [Sensorius contract](sensorius_contract.md).
 
-5. Read the sensor in `read_sensor_snapshot()`.
+## Add Factory Auto-Detection
 
-   Add a matching `if sensor.device == "uv":` block. Read simple properties
-   from the driver and return a compact metric dictionary.
+Add this step when the operator expects factory bootstrap to recognize the
+new hardware and write its live configuration.
 
-   ```python
-   if sensor.device == "uv":
-       metrics = _compact_metrics(
-           {
-               "UV Index": _maybe_round(getattr(sensor_service.driver, "uv_index", None), 2),
-               "Visible Light": _maybe_round(getattr(sensor_service.driver, "visible", None), 0),
-           }
-       )
-       metrics = enrich_metrics(sensor.device, metrics, runtime_config=runtime_config)
-       return SensorSnapshot(
-           phase="ready",
-           sensor_id=sensor.sensor_id,
-           device=sensor.device,
-           metrics=metrics,
-           errors=(),
-       )
-   ```
+1. In [settings.py](../cpynodus_ii/core/settings.py), extend
+   `Settings._detect_factory_sensor()` to identify the device and return its
+   bus, pins, and address. A single AHTx0 at `0x38` maps to `aht`. Two on the
+   Pico2 W factory buses map to `apvpd_aht` before single-device matching.
+   Check detection priority and address conflicts. For example, `0x10` already
+   maps to `lux` (VEML7700). Shared addresses need a reliable way to distinguish
+   the hardware or an explicitly configured device.
+2. Add factory display defaults in `_FACTORY_SENSOR_DISPLAY_DEFAULTS`.
+   `_bootstrap_i2c_sensor()` uses the board template, writes the detection
+   result, and fills blank display slots. Bootstrap also seeds device identity.
+3. Extend [test_settings_bootstrap.py](../tests/test_settings_bootstrap.py) with
+   fake bus scans for target detection and a check of the generated live TOML.
+   Cover existing detection paths affected by an address or priority change.
+   For hardware validation, have the operator use a clean test filesystem
+   without live sensor or switch TOML files so factory detection runs.
 
-   Keep metric names stable. MQTT payloads, the web UI, Home Assistant
-   discovery, and display settings all depend on these names.
+## Extend RS485 or Add a UART Sensor
 
-6. Add derived metrics only when needed.
+For a **variant of the existing soil sensor**, use `DEVICE = "soil"` in
+`sensor_soil.toml`. Follow the [Soil RS485 configuration](configuration.md#soil-rs485-channels)
+for `SOIL_VARIANT`, address, baud, register map, and scales. Use the existing
+configuration fields if they can describe the probe. For changes in how values
+are decoded, follow `SoilModbusClient` and the existing read and scaling logic in
+[soil_sensor_service.py](../cpynodus_ii/features/soil_sensor_service.py). If
+factory detection is in scope, review `_probe_soil_rs485()` and
+`_bootstrap_soil_sensor()` in settings. Preserve the single-channel metric names
+and dual-channel `CH1`/`CH2` prefixes.
 
-   If your sensor can publish raw readings directly, do not add anything to
-   `cpynodus_ii/features/derived_metrics.py`. If it needs a calculated value,
-   add a small device branch in `enrich_metrics()`.
+For a **distinct Modbus device type**, plan how settings select the device and
+how the service dispatches reads. The current settings loader selects the RS485
+path for `DEVICE = "soil"`, and the RS485 service dispatch calls the soil service.
+Reuse the UART binding and Modbus client where the protocol fits. A new
+non-Modbus UART interface also needs explicit support in `DetectedSensor`,
+`plan_sensor_initialization()`, `build_sensor_runtime()`,
+`bind_sensor_hardware()`, and the service startup and snapshot dispatch.
 
-7. Add tests.
+## Validate the Sensor Extension
 
-   Use fake driver modules instead of requiring hardware. Good starting points:
-
-   - `tests/test_feature_services.py` for driver startup and snapshot readings
-   - `tests/test_feature_initialization.py` for planning and config behavior
-   - `tests/test_runtime_config.py` if you added config fields
-   - `tests/test_publish_cycle.py` if metric names affect MQTT or Home Assistant
-
-8. Run the focused tests, then the full host suite.
-
-   ```bash
-   pytest tests/test_feature_services.py
-   pytest tests
-   ```
-
-   Host tests do not run on CircuitPython hardware, but they catch most config,
-   service, and payload mistakes before copying code to a board.
-
-## Add a UART or Modbus Sensor
-
-The existing `soil` device is the main UART/RS485 example. It uses
-`sensor_soil.toml`, `SoilModbusClient`, register maps, and scale maps. The
-soil path supports CH1, CH2, or both channels on the dual-channel RS485 hat
-through `[Modbus.CH1]` and `[Modbus.CH2]`; leave a channel's UART pins blank to
-disable it.
-
-For another Modbus sensor:
-
-1. Add or extend the relevant sections in
-   `boards/<target>/templates/sensor_soil.toml.def`.
-2. Load those fields in `Settings._detect_sensor()`.
-3. Check required UART settings in `plan_sensor_initialization()`.
-4. Bind the UART in `sensor_adapter.py` or reuse the existing Modbus binding.
-5. Add read logic in `sensor_service.py`.
-6. Document the register map and scale values in `docs/configuration.md`.
-
-For a non-Modbus UART sensor, add a new interface deliberately. That means
-updating `DetectedSensor`, `plan_sensor_initialization()`,
-`build_sensor_runtime()`, `bind_sensor_hardware()`, and `start_sensor_service()`.
-Keep this change small and tested because it changes the startup contract.
+1. Run focused host tests using fake drivers and buses. Use
+   [test_feature_services.py](../tests/test_feature_services.py) for startup,
+   expected readings, missing drivers, read failures or empty metrics, and
+   driver and bus cleanup. Use
+   [test_feature_initialization.py](../tests/test_feature_initialization.py) for
+   initialization and [test_hardware_adapters.py](../tests/test_hardware_adapters.py)
+   for bus binding. Use [test_runtime_config.py](../tests/test_runtime_config.py)
+   for new config fields and [test_publish_cycle.py](../tests/test_publish_cycle.py)
+   for MQTT data or Home Assistant discovery changes. Then run `pytest tests`.
+2. Have the operator run the applicable diagnostic with the normal firmware
+   stopped. [test_i2c_sensor.py](../testApparatus/test_i2c_sensor.py) can confirm
+   bus and address and sample supported drivers. Extend its sampling path if
+   needed for a new driver. [test_soil_sensor.py](../testApparatus/test_soil_sensor.py)
+   can probe register layouts on the Pico2 W dual-channel RS485 hat.
+3. After operator deployment, record the board, CircuitPython and firmware
+   versions, profile, and test duration. Verify startup, check readings and units
+   over several publish intervals, and record available heap. Check the display
+   in NodusWeb if applicable. For MQTT, capture the expected broker-visible
+   topic and payload, including discovery or retained metadata where changed.
+   Report host results and device observations separately.
 
 ## When to Change Configuration Docs
 

@@ -2077,16 +2077,19 @@ def test_prepare_ota_boot_health_check_rolls_back_unhealthy_second_boot(
         phase="boot_pending",
     )
     recovered = []
+    reloads = []
+    monkeypatch.setattr("cpynodus_ii.app._soft_reboot", lambda **kw: reloads.append(kw))
     monkeypatch.setattr(
         ota_http,
         "recover_interrupted_ota_apply",
         lambda root: recovered.append(root) or "",
     )
 
-    result = _prepare_ota_boot_health_check(boot_pending, tmp_path, True)
+    with pytest.raises(RuntimeError, match="ota_rollback_reload_returned"):
+        _prepare_ota_boot_health_check(boot_pending, tmp_path, True)
 
-    assert result is None
     assert recovered == [tmp_path]
+    assert reloads == [{"reason": "ota:rollback_restored"}]
 
 
 def test_prepare_ota_boot_health_check_accepts_entrypoint_armed_first_boot(tmp_path):

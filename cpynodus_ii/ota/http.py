@@ -34,6 +34,7 @@ _HTTP_STATUS = {
 _SHA256_UNAVAILABLE_SIZE = -2
 OTA_WAIT_FOR_BEGIN_TIMEOUT_S = 300
 OTA_STAGING_IDLE_TIMEOUT_S = 900
+_APPLY_PHASES = ("applying", "applied_pending_boot", "boot_pending", "applied")
 _SHA256_K = (
     0x428A2F98,
     0x71374491,
@@ -168,13 +169,20 @@ class OtaHttpController:
             self.errors = ("adafruit_httpserver_unavailable",)
             return self
         self.server_module = module
-        server = self._build_server(module)
+        try:
+            server = self._build_server(module)
+        except OSError as exc:
+            self.phase = "error"
+            self.errors = ("ota_server_bind_failed", str(exc))
+            return self
         if server is None:
             self.phase = "error"
             self.errors = ("ota_server_init_failed",)
             return self
         self.server = server
         self._register_routes()
+        if self.errors:
+            return self
         self.phase = "ready"
         self._log("phase=ready routes={}".format(",".join(self._route_paths)))
         return self
@@ -259,8 +267,9 @@ class OtaHttpController:
         if hasattr(server, "request_buffer_size"):
             server.request_buffer_size = 1024
         start = getattr(server, "start", None)
-        if callable(start):
-            start("0.0.0.0", int(self.runtime_config.network.http_port or 8000))
+        if not callable(start):
+            return None
+        start("0.0.0.0", int(self.runtime_config.network.http_port or 8000))
         return server
 
     def _register_routes(self):
@@ -287,6 +296,13 @@ class OtaHttpController:
         @route("/ota/begin", methods=["POST"])
         def _begin(request):
             _collect_garbage()
+            phase = self._pending_apply_phase()
+            if phase:
+                return self._json_response(
+                    request,
+                    _error_payload("ota_apply_already_pending", phase),
+                    status_code=409,
+                )
             raw_manifest = _request_body_bytes(request)
             error = self._authorize_begin(request, raw_manifest)
             if error:
@@ -395,7 +411,12 @@ class OtaHttpController:
                     request, _error_payload(error, "staging"), status_code=401
                 )
             _collect_garbage()
-            payload, status_code = self._handle_commit()
+            try:
+                payload, status_code = self._handle_commit()
+            except Exception:
+                if getattr(self.ota_state, "phase", "") in _APPLY_PHASES:
+                    self._schedule_reboot()
+                raise
             _collect_garbage()
             return self._json_response(request, payload, status_code=status_code)
 
@@ -410,8 +431,8 @@ class OtaHttpController:
                 load_ota_state(_ota_state_path(self.settings_root))
                 or self.ota_state
             )
-            phase = str(getattr(state, "phase", "") or "")
-            if phase in {"applied_pending_boot", "applied"}:
+            phase = self._pending_apply_phase(state)
+            if phase:
                 return self._json_response(
                     request,
                     _error_payload("ota_apply_already_pending", phase),
@@ -481,6 +502,9 @@ class OtaHttpController:
     def _handle_begin(self, manifest):
         _collect_garbage()
         state = load_ota_state(_ota_state_path(self.settings_root)) or self.ota_state
+        phase = self._pending_apply_phase(state)
+        if phase:
+            return _error_payload("ota_apply_already_pending", phase), 409
         error = self.manifest_validator(
             manifest,
             state,
@@ -548,7 +572,19 @@ class OtaHttpController:
         )
         return _error_payload(error, "aborted")
 
+    def _pending_apply_phase(self, state=None):
+        phase = getattr(self.ota_state, "phase", "")
+        if phase in _APPLY_PHASES:
+            return phase
+        if state is None:
+            state = load_ota_state(_ota_state_path(self.settings_root))
+        phase = getattr(state, "phase", "")
+        return phase if phase in _APPLY_PHASES else ""
+
     def _abort_transfer_state(self, state, error):
+        # A handler or response can fail after the first live file changed.
+        if self._pending_apply_phase(state):
+            return state
         aborted = FwUpdateState(
             prior_profile=getattr(state, "prior_profile", "") or "",
             package_id=getattr(state, "package_id", "") or "",
@@ -806,7 +842,10 @@ class OtaHttpController:
                 phase="applying",
             )
             save_ota_state(applying_state, _ota_state_path(self.settings_root))
-            self.ota_state = applying_state
+        except OSError:
+            return _error_payload("apply_transaction_persist_failed", "staging"), 503
+        self.ota_state = applying_state
+        try:
             error = _apply_staged_manifest_files(
                 self.settings_root,
                 manifest,
@@ -851,7 +890,12 @@ class OtaHttpController:
             key_id=getattr(state, "key_id", "") or "",
             phase="applied_pending_boot",
         )
-        save_ota_state(applied_state, _ota_state_path(self.settings_root))
+        try:
+            save_ota_state(applied_state, _ota_state_path(self.settings_root))
+        except OSError:
+            # Keep the durable applying phase and backups for boot recovery.
+            self._schedule_reboot()
+            return _error_payload("apply_checkpoint_failed", "applying"), 503
         self.ota_state = applied_state
         self._schedule_reboot()
         self._log(
@@ -1353,7 +1397,7 @@ def _apply_staged_manifest_files(root, manifest, transaction=None):
                 os.sync()
                 os.rename(backup_tmp, backup_path)
                 os.sync()
-            _remove_file(live_path)
+            _remove_live_file(live_path)
             os.rename(new_path, live_path)
             os.sync()
         except OSError:
@@ -1375,7 +1419,7 @@ def _apply_staged_manifest_files(root, manifest, transaction=None):
                 os.sync()
                 os.rename(backup_tmp, backup_path)
                 os.sync()
-                _remove_file(live_path)
+                _remove_live_file(live_path)
                 os.sync()
         except OSError:
             return "file_delete_failed"
@@ -1405,7 +1449,7 @@ def _rollback_apply_transaction(root, manifest, transaction):
                         failed = True
                         continue
                     os.sync()
-                    _remove_file(live_path)
+                    _remove_live_file(live_path)
                     os.rename(restore_path, live_path)
                     os.sync()
                 elif not _path_exists(live_path) or (
@@ -1413,7 +1457,7 @@ def _rollback_apply_transaction(root, manifest, transaction):
                 ):
                     failed = True
             else:
-                _remove_file(live_path)
+                _remove_live_file(live_path)
         except OSError:
             failed = True
     if not failed:
@@ -1496,6 +1540,15 @@ def _remove_tree(path):
         pass
 
 
+def _remove_live_file(path):
+    """Remove one transaction target, propagating storage failures."""
+    try:
+        os.remove(path)
+    except OSError as exc:
+        if exc.args[:1] != (2,):
+            raise
+
+
 def _remove_file(path):
     try:
         if str(path).endswith(".json"):
@@ -1518,7 +1571,9 @@ def _path_exists(path):
     try:
         os.stat(path)
         return True
-    except OSError:
+    except OSError as exc:
+        if exc.args[:1] != (2,):
+            raise
         return False
 
 

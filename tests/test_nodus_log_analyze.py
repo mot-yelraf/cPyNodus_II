@@ -15,8 +15,7 @@ from scripts.nodus_log_analyze import (
 
 def _header(event, timestamp="2026-05-09 12:32:17"):
     return (
-        "=== recovery event: {} | ts={} | version=v0.26.129.3 "
-        "| device=co2-ph244 ==="
+        "=== recovery event: {} | ts={} | version=v0.26.129.3 | device=co2-ph244 ==="
     ).format(event, timestamp)
 
 
@@ -130,3 +129,21 @@ def test_parse_reboot_log_handles_missing_header(tmp_path):
     log_path.write_text("plain text\n", encoding="utf-8")
 
     assert parse_reboot_log(log_path) == {"path": str(log_path)}
+
+
+def test_latest_managed_reboot_across_clock_change_and_fatal_entry(tmp_path):
+    log = tmp_path / "_reboot.log"
+    log.write_text(
+        _reboot_header("old")
+        + "\nRuntimeError: soft reboot requested: old\n"
+        + _reboot_header("socket_fault", "unknown").replace(
+            "soft reboot", "hard reboot"
+        )
+        + "\nboot=01020304 uptime_s=38 op=publish error=stall\n"
+        + "=== fatal traceback | ts=unknown | version=test | device=node ===\n"
+        + "boot=05060708 uptime_s=0\nRuntimeError: boom\n"
+    )
+    latest = parse_reboot_log(log)
+    assert latest["reason"] == "socket_fault"
+    assert latest["kind"] == "hard"
+    assert latest["fields"]["boot"] == "01020304"

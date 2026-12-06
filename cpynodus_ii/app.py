@@ -25,11 +25,16 @@ from cpynodus_ii.core.network import (
 )
 from cpynodus_ii.core.ntp import DEFAULT_NTP_SERVER, NTPState, maybe_sync_ntp
 from cpynodus_ii.core.plan import StartupPlan
-from cpynodus_ii.core.reboot_log import append_reboot_reason_traceback
 from cpynodus_ii.core.recovery import (
     RecoveryPolicy,
     RecoveryState,
     advance_recovery_state,
+)
+from cpynodus_ii.core.recovery_log import (
+    append_recovery_event,
+    compact_log_field,
+    mqtt_failure_detail,
+    mqtt_phase_detail,
 )
 from cpynodus_ii.core.settings import Settings
 from cpynodus_ii.ota.state import (
@@ -295,7 +300,9 @@ def _sample_nodusweb_sensor(sensor_service, runtime_config, previous_snapshot):
     snapshot = read_sensor_snapshot(sensor_service, runtime_config)
     if getattr(snapshot, "phase", "") == "ready":
         return snapshot, ()
-    return previous_snapshot, tuple(getattr(snapshot, "errors", ()) or ())
+    return previous_snapshot, tuple(
+        getattr(snapshot, "errors", ()) or ("sensor_sample_unavailable",)
+    )
 
 
 def _build_sensor_stack(runtime_config):
@@ -2205,26 +2212,19 @@ def _recover_mqtt_subscription_failure(
     transport,
     sync_result=None,
     close_result=None,
+    failure_count=-1,
     reset_station=False,
     fs_writable=False,
     start_monotonic,
 ):
     """Rebuild MQTT, optionally cycling station state after SUBACK failures."""
-    topic = str(getattr(sync_result, "topic", "") or "none")
-    detail = "reason=startup_failure topic={} {}".format(
-        topic,
-        _transport_queue_summary(transport),
-    )
+    queues = _transport_queue_summary(transport)
     _print_log(
         "recovery",
-        "action=mqtt_rebuild {}".format(detail),
+        "action=mqtt_rebuild reason=startup_failure topic={} {}".format(
+            getattr(sync_result, "topic", "") or "none", queues
+        ),
         start_monotonic=start_monotonic,
-    )
-    _log_recovery_event(
-        "mqtt_rebuild",
-        detail,
-        fs_writable=fs_writable,
-        device_id=_runtime_device_id(runtime_config),
     )
     if close_result is None:
         close_result = close_mqtt_client(mqtt_adapter, transport)
@@ -2234,6 +2234,24 @@ def _recover_mqtt_subscription_failure(
                 "mqtt close errors={}".format(",".join(close_result.errors)),
                 start_monotonic=start_monotonic,
             )
+    if fs_writable is True:
+        try:
+            detail = mqtt_failure_detail(
+                True,
+                transport,
+                failure_count,
+                sync_result,
+                close_result,
+            )
+            detail = "reason=startup_failure action={} {} {}".format(
+                "station_reset" if reset_station else "mqtt_rebuild", queues, detail
+            )
+            append_recovery_event(
+                "mqtt_rebuild", detail, device_id=_runtime_device_id(runtime_config)
+            )
+            del detail
+        except Exception:
+            pass
     if reset_station:
         _collect_garbage()
         _print_log(
@@ -2323,6 +2341,13 @@ def _handle_mqtt_subscription_failure(
             _perform_recovery_reboot(
                 "mqtt_native_socket_poison",
                 "hard",
+                detail=mqtt_failure_detail(
+                    fs_writable,
+                    transport,
+                    failure_count,
+                    sync_result,
+                    close_result,
+                ),
                 fs_writable=fs_writable,
                 start_monotonic=start_monotonic,
                 mqtt_adapter=mqtt_adapter,
@@ -2348,6 +2373,13 @@ def _handle_mqtt_subscription_failure(
             _perform_recovery_reboot(
                 "mqtt_startup_not_operational",
                 "soft",
+                detail=mqtt_failure_detail(
+                    fs_writable,
+                    transport,
+                    failure_count,
+                    sync_result,
+                    close_result,
+                ),
                 fs_writable=fs_writable,
                 start_monotonic=start_monotonic,
                 mqtt_adapter=mqtt_adapter,
@@ -2367,6 +2399,9 @@ def _handle_mqtt_subscription_failure(
         )
     if action == "hard_reset":
         reboot_action = _maybe_reboot_for_mqtt_failure_budget(
+            detail=mqtt_failure_detail(
+                fs_writable, transport, failure_count, sync_result, close_result
+            ),
             failure_count=failure_count,
             first_failure_at=first_failure_at,
             now_monotonic=now_monotonic,
@@ -2390,6 +2425,7 @@ def _handle_mqtt_subscription_failure(
         transport=transport,
         sync_result=sync_result,
         close_result=close_result,
+        failure_count=failure_count,
         reset_station=reset_station,
         fs_writable=fs_writable,
         start_monotonic=start_monotonic,
@@ -2818,46 +2854,6 @@ def _runtime_restart_kind(runtime_config, requested_kind="soft"):
     return "soft"
 
 
-def _log_recovery_reboot(
-    reboot_reason,
-    *,
-    fs_writable,
-    reboot_kind="soft",
-    device_id="",
-):
-    """Persist a recovery reboot traceback when RWFS is available."""
-    if fs_writable is not True:
-        return False
-    kind = str(reboot_kind or "soft").strip() or "soft"
-    return append_reboot_reason_traceback(
-        reboot_reason,
-        header="recovery {} reboot: {}".format(
-            kind,
-            str(reboot_reason or "unknown"),
-        ),
-        device_id=device_id,
-    )
-
-
-def _log_recovery_soft_reboot(reboot_reason, *, fs_writable, device_id=""):
-    """Persist a legacy soft-reboot traceback when RWFS is available."""
-    return _log_recovery_reboot(
-        reboot_reason,
-        fs_writable=fs_writable,
-        reboot_kind="soft",
-        device_id=device_id,
-    )
-
-
-def _log_recovery_event(event, detail="", *, fs_writable, device_id=""):
-    """Persist a bounded recovery event when RWFS is available."""
-    if fs_writable is not True:
-        return False
-    from cpynodus_ii.core.recovery_log import append_recovery_event
-
-    return append_recovery_event(event, detail, device_id=device_id)
-
-
 def _teardown_network_for_shutdown(
     network_stack,
     *,
@@ -3146,6 +3142,7 @@ def _perform_recovery_reboot(
     *,
     fs_writable,
     start_monotonic,
+    detail="",
     mqtt_adapter=None,
     transport=None,
     runtime_config=None,
@@ -3155,18 +3152,23 @@ def _perform_recovery_reboot(
     switch_service=None,
 ):
     """Persist recovery reboot context, then perform the selected reboot."""
-    _log_recovery_reboot(
-        reboot_reason,
-        fs_writable=fs_writable,
-        reboot_kind=reboot_kind,
-        device_id=_runtime_device_id(runtime_config),
-    )
-    _log_recovery_event(
-        "{}_reboot".format(str(reboot_kind or "soft")),
-        "reason={}".format(str(reboot_reason or "unknown")),
-        fs_writable=fs_writable,
-        device_id=_runtime_device_id(runtime_config),
-    )
+    if fs_writable is True:
+        try:
+            device_id = _runtime_device_id(runtime_config)
+            if not detail and str(reboot_reason or "").startswith("mqtt_"):
+                detail = mqtt_failure_detail(True, transport, -1)
+            append_recovery_event(
+                reboot_reason, detail, reboot_kind=reboot_kind, device_id=device_id
+            )
+            event_detail = "reason={}".format(reboot_reason or "unknown")
+            if detail:
+                event_detail += " " + detail
+            append_recovery_event(
+                "{}_reboot".format(reboot_kind), event_detail, device_id=device_id
+            )
+        except Exception:
+            # Diagnostics are best effort, including during allocation failures.
+            pass
     reason = "recovery:{}".format(
         reboot_reason or "{}_reboot".format(reboot_kind or "soft")
     )
@@ -3198,6 +3200,7 @@ def _maybe_reboot_for_mqtt_failure_budget(
     now_monotonic,
     fs_writable,
     start_monotonic,
+    detail="",
     mqtt_adapter=None,
     transport=None,
     runtime_config=None,
@@ -3214,6 +3217,8 @@ def _maybe_reboot_for_mqtt_failure_budget(
     ):
         return "none"
 
+    if not detail:
+        detail = mqtt_failure_detail(fs_writable, transport, failure_count)
     reboot_reason = "mqtt_repeated_connect_failures"
     if _mark_mqtt_subscription_recovery_requested():
         warm_attempt = _mqtt_subscription_recovery_marker_value()
@@ -3234,6 +3239,7 @@ def _maybe_reboot_for_mqtt_failure_budget(
         _perform_recovery_reboot(
             reboot_reason,
             "soft",
+            detail=detail,
             fs_writable=fs_writable,
             start_monotonic=start_monotonic,
             mqtt_adapter=mqtt_adapter,
@@ -3283,6 +3289,7 @@ def _maybe_reboot_for_mqtt_failure_budget(
     _perform_recovery_reboot(
         reboot_reason,
         reboot_kind,
+        detail=detail,
         fs_writable=fs_writable,
         start_monotonic=start_monotonic,
         mqtt_adapter=mqtt_adapter,
@@ -3437,7 +3444,10 @@ def _prepare_ota_boot_health_check(
         from cpynodus_ii.ota.http import recover_interrupted_ota_apply
 
         error = recover_interrupted_ota_apply(settings_root)
-        return FwUpdateState(phase="rollback_failed", error=error) if error else None
+        if error:
+            return FwUpdateState(phase="rollback_failed", error=error)
+        _soft_reboot(reason="ota:rollback_restored")
+        raise RuntimeError("ota_rollback_reload_returned")
     if phase != "applied_pending_boot":
         return ota_state
     boot_state = FwUpdateState(
@@ -3510,7 +3520,8 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
         )
         if recovery_error:
             return
-        ota_state = _load_startup_ota_state(writable_settings_root)
+        _soft_reboot(reason="ota:rollback_restored", start_monotonic=start_monotonic)
+        return
     ota_state = _prepare_ota_boot_health_check(
         ota_state,
         writable_settings_root,
@@ -3601,6 +3612,7 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
         )
 
         transport = _build_mqtt_transport(runtime_config)
+        transport.first_recovery_error = ""
         mqtt_adapter = build_mqtt_client_adapter(
             runtime_config,
             socket_pool=network_stack.socket_pool,
@@ -3621,6 +3633,11 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
         steady_state = None
     _sensor_init, sensor_runtime, sensor_adapter, sensor_snapshot, sensor_service = (
         _build_sensor_stack(runtime_config)
+    )
+    last_web_sample_at = (
+        time.monotonic()
+        if plan.profile == "nodusweb" and sensor_snapshot.phase == "ready"
+        else -1.0
     )
     switch_init, switch_runtime, switch_adapter, switch_service = _build_switch_stack(
         runtime_config
@@ -3666,6 +3683,7 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
     mqtt_subscription_failure_count = 0
     mqtt_subscription_failure_started_at = -1.0
     mqtt_subscription_station_reset_done = False
+    pending_restart = None
     mqtt_operational_generation = 0
     mqtt_preflight_connect_delay_s = max(
         0.0,
@@ -3784,8 +3802,25 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
         start_monotonic=start_monotonic,
     )
 
-    def _request_runtime_soft_reboot(reason="web:restart", requested_kind="soft"):
+    def _request_runtime_soft_reboot(
+        reason="web:restart", requested_kind="soft", *, message_id=None
+    ):
         restart_kind = _runtime_restart_kind(runtime_config, requested_kind)
+        if fs_writable is True and message_id is not None:
+            try:
+                append_recovery_event(
+                    reason,
+                    "message_id={} requested={} broker={}".format(
+                        compact_log_field(message_id),
+                        requested_kind,
+                        compact_log_field(mqtt_adapter.active_broker),
+                    ),
+                    reboot_kind=restart_kind,
+                    device_id=_runtime_device_id(runtime_config),
+                )
+            except Exception:
+                # Logging is best effort once the restart reply has been sent.
+                pass
         if restart_kind == "hard":
             _print_log(
                 "runtime",
@@ -3865,20 +3900,13 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
             ),
             start_monotonic=start_monotonic,
         )
-    if (
+    web_boot_pending = bool(
         not plan.mqtt_enabled
-        and getattr(ota_state, "phase", "") == "boot_pending"
         and writable_settings_root
-    ):
-        applied_state = FwUpdateState(
-            prior_profile=getattr(ota_state, "prior_profile", "") or "",
-            package_id=getattr(ota_state, "package_id", "") or "",
-            phase="applied",
-        )
-        ota_state = save_ota_state(
-            applied_state,
-            _ota_state_path(writable_settings_root),
-        )
+        and getattr(ota_state, "phase", "") == "boot_pending"
+        and ota_state.prior_profile == plan.profile
+        and not plan.ap_mode
+    )
     _print_log(
         "cPyNodus_II",
         "switch_channels ids={} labels={}".format(
@@ -3919,6 +3947,36 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
         while True:
             now_monotonic = time.monotonic()
             network_stack = refresh_network_stack(network_stack)
+            if pending_restart is not None:
+                action = (
+                    pending_restart.action(transport, now_monotonic)
+                    if network_link_is_ready(network_stack)
+                    else "wifi_link_lost"
+                )
+                if action == "restart":
+                    _print_log(
+                        "runtime",
+                        "mqtt restart confirmed message_id={}".format(
+                            pending_restart.message_id
+                        ),
+                        start_monotonic=start_monotonic,
+                    )
+                    _request_runtime_soft_reboot(
+                        "mqtt:restart",
+                        requested_kind=pending_restart.mode,
+                        message_id=pending_restart.message_id,
+                    )
+                    return
+                if action != "wait":
+                    _print_log(
+                        "runtime",
+                        "mqtt restart canceled reason={} message_id={}".format(
+                            action, pending_restart.message_id
+                        ),
+                        start_monotonic=start_monotonic,
+                    )
+                    pending_restart = None
+            nodusweb_sensor_errors = None
             if (
                 plan.profile == "nodusweb"
                 and sensor_service is not None
@@ -3930,6 +3988,7 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     sensor_snapshot,
                 )
                 if nodusweb_sensor_errors:
+                    last_web_sample_at = -1.0
                     _print_log(
                         "sensor",
                         "nodusweb phase=error errors={}".format(
@@ -3937,15 +3996,25 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                         ),
                         start_monotonic=start_monotonic,
                     )
+                else:
+                    last_web_sample_at = now_monotonic
+                    if automation_service is not None:
+                        automation_service.update_context(
+                            metrics=sensor_snapshot.metrics
+                        )
                 while float(next_nodusweb_sensor_at) <= float(now_monotonic):
                     next_nodusweb_sensor_at += NODUSWEB_SENSOR_INTERVAL_S
             if automation_service is not None:
                 automation_service.update_context(
                     runtime_config=runtime_config,
                     switch_service=switch_service,
-                    metrics=getattr(sensor_snapshot, "metrics", None),
                 )
                 automation_service.tick(
+                    sensor_fresh=(
+                        last_web_sample_at >= 0
+                        and now_monotonic - last_web_sample_at
+                        <= NODUSWEB_SENSOR_INTERVAL_S
+                    ),
                     now_monotonic=now_monotonic,
                     now_epoch=time.time(),
                 )
@@ -3971,6 +4040,16 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     wifi_recovery_count=wifi_recovery_count,
                 )
                 web_runtime.poll()
+                if (
+                    web_boot_pending
+                    and web_runtime.phase == "ready"
+                    and network_link_is_ready(network_stack)
+                ):
+                    save_ota_state(
+                        replace(ota_state, phase="applied"),
+                        _ota_state_path(writable_settings_root),
+                    )
+                    web_boot_pending = False
                 runtime_config = web_runtime.runtime_config
                 if web_runtime.halt_requested:
                     _enter_runtime_halt()
@@ -4009,7 +4088,9 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     phase_detail,
                     start_monotonic=start_monotonic,
                 )
-                _log_recovery_event(
+                if fs_writable and recovery_state.phase == "mqtt":
+                    phase_detail = mqtt_phase_detail(transport, phase_detail)
+                append_recovery_event(
                     "phase_change",
                     phase_detail,
                     fs_writable=fs_writable,
@@ -4162,7 +4243,7 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                         "wifi {}".format(wifi_detail),
                         start_monotonic=start_monotonic,
                     )
-                    _log_recovery_event(
+                    append_recovery_event(
                         "wifi_recovered",
                         wifi_detail,
                         fs_writable=fs_writable,
@@ -4590,6 +4671,13 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                                 _perform_recovery_reboot(
                                     reboot_reason,
                                     reboot_kind,
+                                    detail=mqtt_failure_detail(
+                                        fs_writable,
+                                        transport,
+                                        repeated_mqtt_connect_failure_count,
+                                        close_result=close_result,
+                                        error=mqtt_disconnect_reason,
+                                    ),
                                     fs_writable=fs_writable,
                                     start_monotonic=start_monotonic,
                                     mqtt_adapter=mqtt_adapter,
@@ -4644,6 +4732,13 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                             _perform_recovery_reboot(
                                 reboot_reason,
                                 reboot_kind,
+                                detail=mqtt_failure_detail(
+                                    fs_writable,
+                                    transport,
+                                    mqtt_client_memory_failure_count,
+                                    operation="client_init",
+                                    error=(mqtt_adapter.errors or ("",))[0],
+                                ),
                                 fs_writable=fs_writable,
                                 start_monotonic=start_monotonic,
                                 mqtt_adapter=mqtt_adapter,
@@ -4813,6 +4908,13 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                             _perform_recovery_reboot(
                                 reboot_reason,
                                 reboot_kind,
+                                detail=mqtt_failure_detail(
+                                    fs_writable,
+                                    transport,
+                                    mqtt_client_memory_failure_count,
+                                    operation="client_init",
+                                    error=(mqtt_adapter.errors or ("",))[0],
+                                ),
                                 fs_writable=fs_writable,
                                 start_monotonic=start_monotonic,
                                 mqtt_adapter=mqtt_adapter,
@@ -4915,6 +5017,11 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     start_monotonic=start_monotonic,
                     connect_delay_s=mqtt_preflight_connect_delay_s,
                 )
+                if fs_writable and not transport.first_recovery_error:
+                    if tcp_preflight_error or connect_probe_error:
+                        transport.first_recovery_error = compact_log_field(
+                            tcp_preflight_error or connect_probe_error
+                        )
                 connack_timeout_candidate = _mqtt_connect_probe_is_connack_timeout(
                     tcp_preflight_error=tcp_preflight_error,
                     connect_probe_error=connect_probe_error,
@@ -5807,6 +5914,14 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     _collect_garbage()
                     _log_memory_checkpoint(start_monotonic, "post_mqtt_connect")
                 elif connect_phase == "error":
+                    if fs_writable:
+                        transport.recovery_connect_ms = int(
+                            (connect_finished_at - connect_started_at) * 1000
+                        )
+                        if not transport.first_recovery_error and connect_result.errors:
+                            transport.first_recovery_error = compact_log_field(
+                                connect_result.errors[0]
+                            )
                     if not tcp_preflight_error and not connect_probe_error:
                         mqtt_preflight_connect_delay_s = (
                             _increase_mqtt_preflight_connect_delay(
@@ -5965,6 +6080,12 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                                     repeated_mqtt_connect_failure_started_at
                                 ),
                                 now_monotonic=connect_finished_at,
+                                detail=mqtt_failure_detail(
+                                    fs_writable,
+                                    transport,
+                                    repeated_mqtt_connect_failure_count,
+                                    connect_result,
+                                ),
                                 fs_writable=fs_writable,
                                 start_monotonic=start_monotonic,
                                 mqtt_adapter=mqtt_adapter,
@@ -5981,7 +6102,7 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     else:
                         repeated_mqtt_connect_failure_count = 0
                         repeated_mqtt_connect_failure_started_at = -1.0
-            if plan.mqtt_enabled:
+            if plan.mqtt_enabled and pending_restart is None:
                 defer_switch_subscriptions = (
                     _defer_switch_subscriptions_until_after_startup_publish(
                         runtime_config
@@ -6014,7 +6135,14 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
             for command_result in iteration.command_results:
                 if command_result.halt_requested:
                     _enter_runtime_halt(command_result.message_id)
-            if plan.mqtt_enabled:
+            reboot_request = _command_result_reboot_request(iteration.command_results)
+            if reboot_request is not None and reboot_request.command_type == "config":
+                from cpynodus_ii.features.mqtt_restart import PendingRestart
+
+                pending_restart = PendingRestart(
+                    reboot_request, transport, time.monotonic()
+                )
+            if plan.mqtt_enabled and pending_restart is None:
                 # Allocate retained refresh payloads only after the coordinator
                 # and command-handler stacks have unwound.
                 from cpynodus_ii.features.metadata_refresh import refresh_saved_metadata
@@ -6037,9 +6165,16 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                         ),
                         start_monotonic=start_monotonic,
                     )
-            sensor_issue = _sensor_issue_text(iteration.errors)
+            sensor_errors = (
+                iteration.errors
+                if nodusweb_sensor_errors is None
+                else nodusweb_sensor_errors
+            )
+            sensor_issue = _sensor_issue_text(sensor_errors)
             sensor_poll_observed = (
-                bool(sensor_issue) or iteration.sensor_publish_phase == "published"
+                nodusweb_sensor_errors is not None
+                or bool(sensor_issue)
+                or iteration.sensor_publish_phase == "published"
             )
             if sensor_issue:
                 _print_log(
@@ -6052,12 +6187,12 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     start_monotonic=start_monotonic,
                 )
             if sensor_poll_observed:
-                if _sensor_errors_indicate_not_found(iteration.errors):
+                if _sensor_errors_indicate_not_found(sensor_errors):
                     (
                         sensor_not_found_failure_count,
                         sensor_not_found_failure_started_at,
                     ) = _update_sensor_not_found_window(
-                        iteration.errors,
+                        sensor_errors,
                         sensor_not_found_failure_count,
                         sensor_not_found_failure_started_at,
                         now_monotonic,
@@ -6089,10 +6224,16 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                                 sensor_service,
                                 runtime_config,
                             )
-                            steady_state = replace(
-                                steady_state,
-                                last_sensor_publish_at=-1.0,
-                            )
+                            if plan.mqtt_enabled:
+                                steady_state = replace(
+                                    steady_state, last_sensor_publish_at=-1.0
+                                )
+                            elif sensor_snapshot.phase == "ready":
+                                last_web_sample_at = time.monotonic()
+                                if automation_service is not None:
+                                    automation_service.update_context(
+                                        metrics=sensor_snapshot.metrics
+                                    )
                             reinit_issue = _sensor_error_text(
                                 sensor_runtime,
                                 sensor_adapter,
@@ -6206,7 +6347,6 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     "phase=resync_requested reason=time_config_update",
                     start_monotonic=start_monotonic,
                 )
-            reboot_request = _command_result_reboot_request(iteration.command_results)
             if float(now_monotonic) >= float(next_health_at):
                 _print_log(
                     _runtime_device_id(runtime_config),
@@ -6277,6 +6417,7 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     mqtt_adapter,
                     transport,
                     require_clean_poll_before_subscribe=True,
+                    restart=pending_restart,
                 )
                 mqtt_adapter = sync_result.adapter
                 if (
@@ -6404,6 +6545,7 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                     and not getattr(transport, "subscriptions", ())
                 ):
                     mqtt_operational_generation = transport.connection_generation
+                    transport.first_recovery_error = ""
                     mqtt_subscribe_recovery_pending = False
                     mqtt_subscription_failure_count = 0
                     mqtt_subscription_failure_started_at = -1.0
@@ -6432,39 +6574,21 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
                         ),
                         start_monotonic=start_monotonic,
                     )
-                if reboot_request is not None:
-                    reboot_mode = str(
-                        getattr(reboot_request, "reboot_mode", "") or "soft"
+                if (
+                    reboot_request is not None
+                    and reboot_request.command_type == "fwupdate"
+                ):
+                    reboot_mode = reboot_request.reboot_mode or "soft"
+                    _print_log(
+                        "ota",
+                        "action={}_reboot reason=fwupdate_prepare".format(
+                            _runtime_restart_kind(runtime_config, reboot_mode)
+                        ),
+                        start_monotonic=start_monotonic,
                     )
-                    if getattr(reboot_request, "command_type", "") == "fwupdate":
-                        _print_log(
-                            "ota",
-                            "action={}_reboot reason=fwupdate_prepare".format(
-                                _runtime_restart_kind(runtime_config, reboot_mode)
-                            ),
-                            start_monotonic=start_monotonic,
-                        )
-                        _request_runtime_soft_reboot(
-                            "ota:fwupdate_prepare",
-                            requested_kind=reboot_mode,
-                        )
-                    else:
-                        _print_log(
-                            "runtime",
-                            (
-                                "action={}_reboot reason=mqtt:restart "
-                                "requested={} message_id={}"
-                            ).format(
-                                _runtime_restart_kind(runtime_config, reboot_mode),
-                                reboot_mode,
-                                getattr(reboot_request, "message_id", "") or "none",
-                            ),
-                            start_monotonic=start_monotonic,
-                        )
-                        _request_runtime_soft_reboot(
-                            "mqtt:restart",
-                            requested_kind=reboot_mode,
-                        )
+                    _request_runtime_soft_reboot(
+                        "ota:fwupdate_prepare", requested_kind=reboot_mode
+                    )
                 poll_result = poll_mqtt_client(mqtt_adapter, transport)
                 mqtt_adapter = poll_result.adapter
                 if poll_result.phase == "error" and not _is_recoverable_mqtt_poll_error(
