@@ -4,8 +4,11 @@ These tests guard the one-key pacing contract and ensure constrained-memory
 failures remain correlated with MQTT acknowledgements and results.
 """
 
+import json
 import sys
 from types import SimpleNamespace
+
+import pytest
 
 import cpynodus_ii.features.command_intake as command_intake
 from cpynodus_ii.core.config import (
@@ -17,7 +20,8 @@ from cpynodus_ii.core.config import (
     SwitchConfig,
 )
 from cpynodus_ii.core.mqtt import MQTTTransport
-from cpynodus_ii.features import scalar_persistence
+from cpynodus_ii.features import scalar_persistence, toml_batch
+from cpynodus_ii.features.steady_state import run_steady_state_iteration
 
 
 def _config():
@@ -156,6 +160,129 @@ def test_multi_key_device_config_is_rejected_after_ack():
     ]
     assert result.errors == ("single_update_required",)
     assert transport.published_messages[1].payload["applied"] is False
+
+
+def test_onboarding_envelope_persists_supported_keys_and_finishes_session(tmp_path):
+    settings = tmp_path / "settings.toml"
+    settings.write_text('[Time]\nTZ_NAME = "UTC"\n')
+    (tmp_path / "sensor_i2c.toml").write_text('[Sensor]\nDEVICE = "co2"\n')
+    switch = tmp_path / "switch.toml"
+    switch.write_text('[Switch]\nSWITCH_1_LAST_STATE = "OFF"\n')
+    state = tmp_path / "onboarding_state.json"
+    state.write_text('{"onboard_token":"pending"}')
+    transport = MQTTTransport("broker.local", 1883)
+    config = _config()
+    message = json.dumps({
+        "message_id": "full-config",
+        "onboard_token": "pending",
+        "payload": {"settings": {
+            "Time": {"TZ": "America/Denver", "TZ_NAME": "MST", "TZ_OFFSET": -25200},
+            "Network": {"PASSWORD": "fixture-password", "HUB_ONLY": "ignore"},
+            "MQTT": {"BASE_TOPIC": "new-base"},
+            "Calibration": {"Device": {"TEMP_OFFSET": 1.5}},
+            "Switch": {"Switch": {
+                "SWITCH_1_LABEL": "Vent", "SWITCH_1_LAST_STATE": "ON",
+            }},
+        }},
+    })
+    topic = "nodus/co2-test/config/set"
+    transport.receive(topic, message)
+    result = command_intake.process_inbound_messages(
+        transport, config, _service(), settings_root=tmp_path
+    )[0]
+
+    assert result.persistence_mode == "persisted"
+    assert result.ntp_resync_requested
+    assert config.time.tz_offset == -25200
+    assert config.sensor.calibration_device.temp_offset == 1.5
+    assert config.switch.channels[0].label == "Vent"
+    text = settings.read_text()
+    assert 'TZ_NAME = "MST"' in text and 'PASSWORD = "obf1:' in text
+    assert "fixture-password" not in text and "HUB_ONLY" not in text
+    assert settings.with_suffix(".toml.bak").read_text() == '[Time]\nTZ_NAME = "UTC"\n'
+    assert 'SWITCH_1_LAST_STATE = "OFF"' in switch.read_text()
+    assert not state.exists()
+    ack, reply = transport.published_messages
+    assert ack.topic == "nodus/co2-test/config/ack"
+    assert reply.topic == "nodus/co2-test/config/result"
+    assert ack.payload["message_id"] == reply.payload["message_id"] == "full-config"
+    assert reply.payload["applied"] and reply.payload["updated"] == 7
+
+
+@pytest.mark.parametrize("pending, token", [("pending", "wrong"), (None, "pending")])
+def test_onboarding_envelope_requires_matching_pending_token(tmp_path, pending, token):
+    if pending:
+        (tmp_path / "onboarding_state.json").write_text(
+            json.dumps({"onboard_token": pending})
+        )
+    transport = MQTTTransport("broker.local", 1883)
+    transport.receive(
+        "nodus/co2-test/config/set",
+        json.dumps({"message_id": "bad-token", "onboard_token": token,
+                    "payload": {"settings": {"Time": {"TZ_NAME": "MST"}}}}),
+    )
+    result = command_intake.process_inbound_messages(
+        transport, _config(), _service(), settings_root=tmp_path
+    )[0]
+    assert result.errors == ("onboard_token_invalid",)
+    assert not transport.published_messages[0].payload["accepted"]
+    assert transport.published_messages[1].payload["message_id"] == "bad-token"
+
+
+@pytest.mark.parametrize("failed_stage", ["handler", "persist"])
+def test_failed_onboarding_can_retry_same_message_id(
+    tmp_path, monkeypatch, failed_stage
+):
+    settings = tmp_path / "settings.toml"
+    settings.write_text('[Time]\nTZ_NAME = "UTC"\n')
+    state = tmp_path / "onboarding_state.json"
+    state.write_text('{"onboard_token":"pending"}')
+    transport = MQTTTransport("broker.local", 1883)
+    config = _config()
+    topic = "nodus/co2-test/config/set"
+    message = (
+        '{"message_id":"retry","onboard_token":"pending",'
+        '"payload":{"settings":{"Time":{"TZ_NAME":"MDT","TZ_OFFSET":-21600}}}}'
+    )
+
+    def raise_pystack(*args):
+        raise RuntimeError("pystack exhausted")
+
+    transport.receive(topic, message)
+    with monkeypatch.context() as patch:
+        if failed_stage == "handler":
+            patch.setattr(command_intake, "_load_device_config_handler", raise_pystack)
+        else:
+            patch.setattr(toml_batch, "write_toml_batch", raise_pystack)
+        failed = run_steady_state_iteration(
+            transport, config, _service(), None, now_monotonic=1, settings_root=tmp_path
+        )
+    expected_error = "config_{}_pystack".format(failed_stage)
+    assert failed.command_results[0].errors == (expected_error,)
+    assert not transport.published_messages[-1].payload["applied"]
+    assert transport.published_messages[-1].payload["message_id"] == "retry"
+    assert failed.state.handled_message_ids == ()
+    assert state.exists()
+    assert config.time.tz_offset == -25200
+    assert settings.read_text() == '[Time]\nTZ_NAME = "UTC"\n'
+
+    transport.receive(topic, message)
+    succeeded = run_steady_state_iteration(
+        transport, config, _service(), None, state=failed.state,
+        now_monotonic=2, settings_root=tmp_path,
+    )
+    assert succeeded.state.handled_message_ids == ("retry",)
+    assert succeeded.command_results[0].persistence_mode == "persisted"
+    assert config.time.tz_offset == -21600
+    assert not state.exists()
+
+    transport.receive(topic, message)
+    repeated = run_steady_state_iteration(
+        transport, config, _service(), None, state=succeeded.state,
+        now_monotonic=3, settings_root=tmp_path,
+    )
+    assert repeated.command_results[0].duplicate
+    assert transport.published_messages[-1].payload["updated"] == 0
 
 
 def test_calibration_apply_and_status_never_use_heavy_handler(monkeypatch, tmp_path):

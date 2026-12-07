@@ -5,11 +5,14 @@ and lightweight service decisions used during AP provisioning and normal web
 configuration flows.
 """
 
-import os
 import time
 
 from cpynodus_ii.core.obfuscation import encode_password
 from cpynodus_ii.features import onboarding_state as _onboarding_state
+from cpynodus_ii.features.toml_batch import format_toml_scalar
+from cpynodus_ii.features.toml_batch import (
+    write_toml_batch as _write_itaot_settings_file,
+)
 
 ITAOT_META_SCHEMA = "itaot-meta/v1"
 
@@ -321,11 +324,15 @@ def apply_itaot_init_payload(
         persistence_errors = ("settings_root_missing",)
     else:
         try:
-            applied_updates, persistence_errors = _write_itaot_settings_file(
-                _join_settings_path(settings_root, "settings.toml"),
-                updates,
-                event_logger=event_logger,
-            )
+            targets = _itaot_patch_targets(updates)
+            error = "settings_key_missing"
+            if targets:
+                _emit_event(event_logger, "apply phase=persist_targets_done")
+                error = _write_itaot_settings_file(
+                    _join_settings_path(settings_root, "settings.toml"), targets
+                )
+            applied_updates = () if error else tuple(updates)
+            persistence_errors = (error,) if error else ()
         except MemoryError:
             _emit_event(
                 event_logger,
@@ -379,7 +386,7 @@ def apply_itaot_init_payload(
     }
     try:
         _emit_event(event_logger, "apply phase=state_persist_begin")
-        save_onboarding_state(settings_root, state)
+        _onboarding_state.save_onboarding_state(settings_root, state)
         _emit_event(event_logger, "apply phase=state_persist_done")
     except OSError as exc:
         _emit_event(
@@ -425,192 +432,28 @@ def apply_itaot_init_payload(
     )
 
 
-def _write_itaot_settings_file(path, updates, *, event_logger=None):
-    _emit_event(event_logger, "apply phase=persist_targets_begin")
-    targets = _itaot_patch_targets(updates)
-    if not targets:
-        _emit_event(event_logger, "apply phase=persist_targets_error code=invalid")
-        return (), ("settings_key_missing",)
-    _emit_event(
-        event_logger,
-        (
-            "apply phase=persist_targets_done targets={} sections={} "
-            "password_updates={}"
-        ).format(
-            len(targets),
-            _target_section_names(targets),
-            _target_password_count(targets),
-        ),
-    )
-    return _rewrite_itaot_settings_file(str(path or ""), updates, targets, event_logger)
-
-
-def _rewrite_itaot_settings_file(path_text, updates, targets, event_logger):
-    from cpynodus_ii.core.filesystem import commit_file
-
-    tmp_path = "{}.tmp".format(path_text)
-    backup_path = "{}.bak".format(path_text)
-    seen_sections = []
-    found = [False] * len(targets)
-    try:
-        _emit_event(event_logger, "apply phase=persist_open_begin file=settings.toml")
-        with open(path_text, "r") as source, open(tmp_path, "w") as target:
-            _emit_event(event_logger, "apply phase=persist_open_done")
-            _copy_itaot_settings_file(
-                source,
-                target,
-                targets,
-                found,
-                seen_sections,
-                event_logger,
-            )
-            try:
-                target.flush()
-            except AttributeError:
-                pass
-            _emit_event(event_logger, "apply phase=persist_flush_done")
-        _emit_event(event_logger, "apply phase=persist_close_done")
-        if not _all_found(found):
-            _remove_tmp(tmp_path)
-            _emit_event(event_logger, "apply phase=persist_validate_error code=missing")
-            return (), ("settings_key_missing",)
-        if _path_size(tmp_path) <= 0:
-            _remove_tmp(tmp_path)
-            _emit_event(
-                event_logger,
-                "apply phase=persist_validate_error code=empty_tmp",
-            )
-            return (), ("toml_write_empty_tmp",)
-        _emit_event(event_logger, "apply phase=persist_validate_done")
-        _emit_event(event_logger, "apply phase=persist_rotate_begin")
-        commit_file(path_text, tmp_path, backup_path)
-        _emit_event(event_logger, "apply phase=persist_rename_done")
-    except OSError as exc:
-        _remove_tmp(tmp_path)
-        error = _persistence_error(exc)
-        _emit_event(
-            event_logger,
-            "apply phase=persist_os_error code={} detail={}".format(
-                error,
-                _error_text(exc),
-            ),
-        )
-        return (), (error,)
-    return tuple(updates), ()
-
-
-def _copy_itaot_settings_file(
-    source, target, targets, found, seen_sections, event_logger
-):
-    _emit_event(event_logger, "apply phase=persist_copy_begin")
-    current_section = ""
-    copied = 0
-    appended = 0
-    last_had_ending = True
-    while True:
-        raw_line = source.readline()
-        if raw_line == "":
-            break
-        section = _section_from_toml_line(raw_line)
-        if section is not None:
-            appended += _finish_itaot_section(
-                target,
-                current_section,
-                targets,
-                found,
-                last_had_ending,
-            )
-            current_section = section
-            if section not in seen_sections:
-                seen_sections.append(section)
-            target.write(raw_line)
-            copied += 1
-            last_had_ending = _has_line_ending(raw_line)
-            continue
-        last_had_ending = _write_itaot_setting_line(
-            target,
-            current_section,
-            raw_line,
-            targets,
-            found,
-        )
-        copied += 1
-
-    appended += _finish_itaot_section(
-        target,
-        current_section,
-        targets,
-        found,
-        last_had_ending,
-    )
-    appended += _append_missing_itaot_sections(
-        target, targets, found, seen_sections, True
-    )
-    _emit_event(
-        event_logger,
-        (
-            "apply phase=persist_copy_done copied={} appended={} found={} "
-            "missing={}"
-        ).format(
-            copied,
-            appended,
-            _found_count(found),
-            _missing_target_names(targets, found),
-        ),
-    )
-
-
-def _finish_itaot_section(handle, section, targets, found, last_had_ending):
-    if not section:
-        return 0
-    if not last_had_ending:
-        handle.write("\n")
-    return _append_missing_itaot_targets(handle, section, targets, found)
-
-
-def _write_itaot_setting_line(handle, section, raw_line, targets, found):
-    key = _key_from_toml_line(raw_line)
-    if not key:
-        handle.write(raw_line)
-        return _has_line_ending(raw_line)
-    replacement = _replacement_itaot_line(
-        section,
-        key,
-        raw_line,
-        targets,
-        found,
-    )
-    if replacement:
-        handle.write(replacement)
-        return _has_line_ending(replacement)
-    handle.write(raw_line)
-    return _has_line_ending(raw_line)
-
-
 def _itaot_patch_targets(updates):
     hostname = ""
-    for update in tuple(updates or ()):
+    for update in updates:
         section = _clean_str(update.get("section", ""))
         key = _clean_str(update.get("key", "")).upper()
         if section == "Network" and key == "HOSTNAME":
             hostname = _clean_str(update.get("value", ""))
 
-    targets = []
-    seen = []
-    for update in tuple(updates or ()):
+    targets = {}
+    for update in updates:
         section = _clean_str(update.get("section", ""))
         key = _clean_str(update.get("key", "")).upper()
         if not _itaot_key_allowed(section, key):
-            return ()
-        target = (section, key)
-        if target in seen:
-            return ()
-        seen.append(target)
+            return {}
+        pending = targets.setdefault(section, {})
+        if key in pending:
+            return {}
         value = update.get("value")
         if _is_password_target(section, key):
             value = encode_password(value, hostname=hostname)
-        targets.append((section, key, _format_toml_scalar(value)))
-    return tuple(targets)
+        pending[key] = format_toml_scalar(value)
+    return targets
 
 
 def _itaot_key_allowed(section, key):
@@ -626,141 +469,6 @@ def _is_password_target(section, key):
     )
 
 
-def _target_section_names(targets):
-    sections = []
-    for section, _key, _formatted in tuple(targets or ()):
-        if section and section not in sections:
-            sections.append(section)
-    return ",".join(sections) if sections else "none"
-
-
-def _target_password_count(targets):
-    count = 0
-    for section, key, _formatted in tuple(targets or ()):
-        if _is_password_target(section, key):
-            count += 1
-    return count
-
-
-def _append_missing_itaot_targets(handle, section, targets, found):
-    wrote = 0
-    for index, target in enumerate(targets):
-        if found[index] or section != target[0]:
-            continue
-        handle.write("{} = {}\n".format(target[1], target[2]))
-        found[index] = True
-        wrote += 1
-    return wrote
-
-
-def _append_missing_itaot_sections(
-    handle, targets, found, seen_sections, last_had_ending
-):
-    wrote = 0
-    for section in _target_sections(targets):
-        if section in tuple(seen_sections or ()):
-            continue
-        if not _section_has_missing_targets(section, targets, found):
-            continue
-        if not last_had_ending:
-            handle.write("\n")
-        handle.write("\n[{}]\n".format(section))
-        wrote += _append_missing_itaot_targets(handle, section, targets, found)
-        last_had_ending = True
-    return wrote
-
-
-def _target_sections(targets):
-    sections = []
-    for section, _key, _formatted in tuple(targets or ()):
-        if section and section not in sections:
-            sections.append(section)
-    return tuple(sections)
-
-
-def _section_has_missing_targets(section, targets, found):
-    for index, target in enumerate(targets):
-        if not found[index] and section == target[0]:
-            return True
-    return False
-
-
-def _replacement_itaot_line(section, key, raw_line, targets, found):
-    key_upper = _clean_str(key).upper()
-    for index, target in enumerate(targets):
-        if found[index]:
-            continue
-        if section == target[0] and key_upper == target[1]:
-            found[index] = True
-            return "{} = {}{}".format(target[1], target[2], _line_ending(raw_line))
-    return ""
-
-
-def _section_from_toml_line(raw_line):
-    body = str(raw_line or "").split("#", 1)[0].strip()
-    if body.startswith("[") and body.endswith("]"):
-        return body[1:-1].strip()
-    return None
-
-
-def _key_from_toml_line(raw_line):
-    body = str(raw_line or "").split("#", 1)[0]
-    if "=" not in body:
-        return ""
-    return body.split("=", 1)[0].strip()
-
-
-def _format_toml_scalar(value):
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    if isinstance(value, float):
-        text = repr(float(value))
-        if "." not in text and "e" not in text.lower():
-            text += ".0"
-        return text
-    text = str(value or "")
-    return '"{}"'.format(text.replace("\\", "\\\\").replace('"', '\\"'))
-
-
-def _line_ending(raw_line):
-    text = str(raw_line or "")
-    if text.endswith("\r\n"):
-        return "\r\n"
-    if text.endswith("\n"):
-        return "\n"
-    return ""
-
-
-def _has_line_ending(raw_line):
-    text = str(raw_line or "")
-    return text.endswith("\n")
-
-
-def _found_count(found):
-    count = 0
-    for item in tuple(found or ()):
-        if item:
-            count += 1
-    return count
-
-
-def _missing_target_names(targets, found):
-    missing = []
-    for index, target in enumerate(tuple(targets or ())):
-        if not found[index]:
-            missing.append("{}.{}".format(target[0], target[1]))
-    return ",".join(missing) if missing else "none"
-
-
-def _all_found(found):
-    for item in tuple(found or ()):
-        if not item:
-            return False
-    return True
-
-
 def _join_settings_path(root, name):
     root_text = str(root or ".")
     if not root_text or root_text == ".":
@@ -768,29 +476,6 @@ def _join_settings_path(root, name):
     if root_text.endswith("/"):
         return "{}{}".format(root_text, name)
     return "{}/{}".format(root_text, name)
-
-
-def _path_size(path):
-    try:
-        return os.stat(str(path or ""))[6]
-    except OSError:
-        return 0
-
-
-def _remove_tmp(path):
-    try:
-        os.remove(str(path or ""))
-    except OSError:
-        pass
-
-
-def _persistence_error(exc):
-    text = str(exc or "").lower()
-    if "read-only" in text or "errno 30" in text:
-        return "read_only_filesystem"
-    if "no space" in text or "errno 28" in text:
-        return "no_space_left"
-    return "persistence_failed"
 
 
 def _display_metrics_for_sensor(sensor):

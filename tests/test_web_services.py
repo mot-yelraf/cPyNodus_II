@@ -4,6 +4,7 @@ The cases cover rendered setup state, submitted values, persistence results,
 and reboot intent for local configuration services.
 """
 
+import builtins
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -84,7 +85,14 @@ def test_apply_itaot_init_payload_persists_existing_settings_fields_only():
     assert 'PASSWORD = "obf1:' in settings_text
 
 
-def test_apply_itaot_init_payload_persists_time_fields_when_present():
+def test_apply_itaot_init_payload_persists_time_fields_when_present(monkeypatch):
+    import_module = builtins.__import__
+
+    def reject_filesystem_import(name, *args, **kwargs):
+        if name == "cpynodus_ii.core.filesystem":
+            raise RuntimeError("pystack exhausted")
+        return import_module(name, *args, **kwargs)
+
     with TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
         (tmpdir_path / "settings.toml").write_text(
@@ -97,27 +105,29 @@ def test_apply_itaot_init_payload_persists_time_fields_when_present():
         )
         runtime_config = Settings.from_directory(tmpdir_path).runtime_config()
 
-        result = apply_itaot_init_payload(
-            {
-                "onboard_token": "token-123",
-                "ssid": "TestWiFi",
-                "password": "secretpass",
-                "hostname": "co2-w9umh8",
-                "mqtt": {
-                    "broker_host": "sensorius-broker.local",
-                    "broker_port": 1883,
+        with monkeypatch.context() as patch:
+            patch.setattr(builtins, "__import__", reject_filesystem_import)
+            result = apply_itaot_init_payload(
+                {
+                    "onboard_token": "token-123",
+                    "ssid": "TestWiFi",
+                    "password": "secretpass",
+                    "hostname": "co2-w9umh8",
+                    "mqtt": {
+                        "broker_host": "sensorius-broker.local",
+                        "broker_port": 1883,
+                    },
+                    "time": {
+                        "TZ": "America/Denver",
+                        "TZ_OFFSET": -21600,
+                        "TZ_NAME": "MDT",
+                        "NTP_SERVER": "us.pool.ntp.org",
+                        "NTP_SERVER_IP": "132.163.96.6",
+                    },
                 },
-                "time": {
-                    "TZ": "America/Denver",
-                    "TZ_OFFSET": -21600,
-                    "TZ_NAME": "MDT",
-                    "NTP_SERVER": "us.pool.ntp.org",
-                    "NTP_SERVER_IP": "132.163.96.6",
-                },
-            },
-            runtime_config,
-            settings_root=tmpdir_path,
-        )
+                runtime_config,
+                settings_root=tmpdir_path,
+            )
 
         settings = Settings.from_directory(tmpdir_path).runtime_config()
         settings_text = (tmpdir_path / "settings.toml").read_text(encoding="utf-8")

@@ -167,6 +167,12 @@ Bootstrap rules:
 The AP bootstrap and full onboarding config both carry hub `[Time]` values.
 The bootstrap uses top-level `time`. The full onboarding config uses
 `payload.settings.Time`. Nodus persists supported keys when present.
+On cPyNodus II, the full envelope requires a matching pending onboarding token.
+Nodus applies supported keys for configured hardware, preserves saved relay
+state, and clears the token only after all affected TOML writes succeed.
+It queues one correlated ACK and one result, then schedules the retained
+metadata refresh after success. After a failed write, the same message ID can
+retry the pending envelope.
 
 Canonical `onboard/hello` payload:
 
@@ -638,7 +644,7 @@ Implemented behavior:
   `duplicate = true` and `config/result` with `applied = true`,
   `updated = 0`, and `duplicate = true`. Duplicate restart requests do not
   reboot the device again.
-- Accepted non-duplicate writes publish `config/result` and a non-retained
+- Accepted non-duplicate ordinary writes publish `config/result` and a non-retained
   `meta/patch` with `source = "config_set"`.
 - For an accepted restart, the original `config/ack` uses QoS 0 and
   `config/result` uses QoS 1. A write with restart additionally sends

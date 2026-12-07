@@ -56,8 +56,9 @@ wins.
   handling.
 - Sensorius paces ordinary runtime config writes one key at a time per
   physical Nodus host and waits for `ack` plus successful `result`.
-- Nodus enforces that pacing: multi-key `config/set` and multi-offset
-  `calibration/set` mutations return `single_update_required`.
+- Nodus returns `single_update_required` for ordinary multi-key `config/set`
+  and multi-offset `calibration/set` mutations. A full `payload.settings`
+  envelope can carry multiple keys when its token matches pending onboarding.
 - Device config, calibration, and channel switch mutations use shallow
   dispatch and streaming scalar TOML persistence; they do not enter the
   general command handler or full-document TOML serializer.
