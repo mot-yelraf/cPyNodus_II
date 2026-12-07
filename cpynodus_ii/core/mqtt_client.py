@@ -449,7 +449,13 @@ def sync_transport_to_client(
             if not _socket_can_recv(sock) or not callable(getattr(sock, "send", None)):
                 raise OSError("mqtt_restart_puback_unavailable")
             publish_result = _publish_mqtt_qos1_verified(
-                adapter.client, sock, message.topic, payload, message.retain, transport
+                adapter.client,
+                sock,
+                message.topic,
+                payload,
+                message.retain,
+                transport,
+                slow_threshold,
             )
         else:
             publish_result = _publish_mqtt(
@@ -459,6 +465,7 @@ def sync_transport_to_client(
                 message.retain,
                 startup_meta_publish=startup_meta_publish,
                 transport=transport,
+                slow_threshold=slow_threshold,
             )
     except Exception as exc:
         elapsed_ms = _elapsed_ms(operation_started)
@@ -551,7 +558,14 @@ def sync_transport_to_client(
 
 
 def _publish_mqtt(
-    client, topic, payload, retain, *, startup_meta_publish=False, transport=None
+    client,
+    topic,
+    payload,
+    retain,
+    *,
+    startup_meta_publish=False,
+    transport=None,
+    slow_threshold=MQTT_SLOW_OPERATION_MS,
 ):
     sock = getattr(client, "_sock", None)
     if sock is None or not callable(getattr(sock, "send", None)):
@@ -565,7 +579,7 @@ def _publish_mqtt(
         and _socket_can_recv(sock)
     ):
         return _publish_mqtt_qos1_verified(
-            client, sock, topic, payload, retain, transport
+            client, sock, topic, payload, retain, transport, slow_threshold
         )
     packet = _mqtt_qos0_publish_packet(topic, payload, retain)
     _send_mqtt_packet(
@@ -620,14 +634,17 @@ def _mqtt_publish_packet_size(topic, payload, *, qos=0):
     return 1 + len(_mqtt_remaining_length(remaining)) + remaining
 
 
-def _publish_mqtt_qos1_verified(client, sock, topic, payload, retain, transport):
+def _publish_mqtt_qos1_verified(
+    client, sock, topic, payload, retain, transport, slow_threshold
+):
     packet_id = _next_mqtt_packet_id(client)
     packet = _mqtt_qos1_publish_packet(topic, payload, retain, packet_id)
     runtime_timeout = _poll_timeout_for_client(client)
     puback_timeout_set = False
     puback_elapsed_ms = -1
     operation_started = time.monotonic()
-    puback_started = operation_started
+    send_elapsed_ms = -1
+    puback_started = None
     try:
         _send_mqtt_packet(
             sock,
@@ -635,6 +652,7 @@ def _publish_mqtt_qos1_verified(client, sock, topic, payload, retain, transport)
             chunked=True,
             diagnostic_topic=topic,
         )
+        send_elapsed_ms = _elapsed_ms(operation_started)
         if float(runtime_timeout) != float(MQTT_PUBACK_SOCKET_TIMEOUT_S):
             puback_timeout_set = _set_mqtt_socket_timeout(
                 sock,
@@ -644,17 +662,22 @@ def _publish_mqtt_qos1_verified(client, sock, topic, payload, retain, transport)
         _read_mqtt_puback(sock, packet_id, transport)
         puback_elapsed_ms = _elapsed_ms(puback_started)
     except Exception as exc:
-        puback_elapsed_ms = _elapsed_ms(puback_started)
+        elapsed_ms = _elapsed_ms(operation_started)
+        if send_elapsed_ms < 0:
+            send_elapsed_ms = elapsed_ms
+        if puback_started is not None:
+            puback_elapsed_ms = _elapsed_ms(puback_started)
         raise OSError(
             _mqtt_raw_publish_failure_detail(
                 topic,
                 packet_id,
                 packet,
                 sock,
-                _elapsed_ms(operation_started),
+                elapsed_ms,
+                send_elapsed_ms,
+                _operation_is_slow(send_elapsed_ms, slow_threshold),
                 puback_elapsed_ms,
                 runtime_timeout,
-                MQTT_PUBACK_SOCKET_TIMEOUT_S,
                 puback_timeout_set,
                 exc,
             )
@@ -1155,25 +1178,28 @@ def _mqtt_raw_publish_failure_detail(
     packet,
     sock,
     elapsed_ms,
+    send_elapsed_ms,
+    send_stalled,
     puback_elapsed_ms,
     runtime_timeout,
-    puback_timeout,
     puback_timeout_set,
     exc,
 ):
     topic_bytes = _mqtt_bytes(topic)
     return (
         "raw_publish_diag qos=1 pkt_id={} pkt_bytes={} topic_len={} "
-        "elapsed_ms={} puback_ms={} runtime_timeout_s={} "
+        "elapsed_ms={} {}send_ms={} puback_ms={} runtime_timeout_s={} "
         "puback_timeout_s={} puback_timeout_set={} sock={} caps={} error={}"
     ).format(
         int(packet_id or 0),
         _payload_size(packet),
         _payload_size(topic_bytes),
         int(elapsed_ms or 0),
+        "mqtt_publish_slow:" if send_stalled else "",
+        send_elapsed_ms,
         int(puback_elapsed_ms or 0),
         _timeout_summary(runtime_timeout),
-        _timeout_summary(puback_timeout),
+        _timeout_summary(MQTT_PUBACK_SOCKET_TIMEOUT_S),
         1 if puback_timeout_set else 0,
         _socket_state(sock),
         _socket_capability_summary(sock),

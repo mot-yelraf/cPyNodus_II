@@ -273,7 +273,9 @@ the device:
 - A stalled MQTT publish followed by `Socket not managed` or `Out of sockets`
   during client close is treated as native socket corruption. The runtime hard
   resets immediately instead of reconnecting on socket state that has already
-  lost ownership consistency.
+  lost ownership consistency. On a failed raw QoS 1 publish, the adapter
+  measures the send separately from the PUBACK wait so a timeout after a
+  stalled send still reaches this recovery path.
 - MQTT preflight distinguishes several cases before MiniMQTT connect:
   TCP failure, raw MQTT CONNACK timeout, and socket-progress/stuck-socket
   patterns. Those cases can trigger socket refresh, station reset, adapter

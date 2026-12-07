@@ -1649,6 +1649,69 @@ def test_sync_transport_to_client_reports_startup_puback_timeout_by_default():
     assert "mqtt_puback_stage=header" in sync_result.errors[0]
 
 
+@pytest.mark.parametrize(
+    ("send_s", "ack_s", "stalled"),
+    [(60.0, 1.0, True), (4.0, 1.0, False), (0.0, 10.0, False)],
+)
+def test_startup_puback_failure_classifies_the_send_separately(
+    monkeypatch, send_s, ack_s, stalled
+):
+    from cpynodus_ii.app import (
+        _is_mqtt_preoperational_sync_failure,
+        _mqtt_native_socket_poison_detected,
+        _mqtt_sync_indicates_stalled_publish,
+    )
+
+    transport = MQTTTransport("broker.local", 1883)
+    adapter = build_mqtt_client_adapter(
+        _runtime_config(),
+        socket_pool=object(),
+        modules={"mqtt_cls": _PubackTimeoutSocketPublishMQTTClient},
+    )
+    adapter = connect_mqtt_client(adapter, transport).adapter
+    transport.publish("nodus/avpd-zbcalz/meta", "x" * 1359, retain=True)
+    now = 0.0
+    send_packet = mqtt_client_module._send_mqtt_packet
+    read_puback = mqtt_client_module._read_mqtt_puback
+
+    def delayed_send(*args, **kwargs):
+        nonlocal now
+        send_packet(*args, **kwargs)
+        now += send_s
+
+    def delayed_ack(*args):
+        nonlocal now
+        try:
+            return read_puback(*args)
+        finally:
+            now += ack_s
+
+    monkeypatch.setattr(mqtt_client_module.time, "monotonic", lambda: now)
+    monkeypatch.setattr(mqtt_client_module, "_send_mqtt_packet", delayed_send)
+    monkeypatch.setattr(mqtt_client_module, "_read_mqtt_puback", delayed_ack)
+
+    result = sync_transport_to_client(adapter, transport)
+
+    assert result.phase == "error"
+    assert "pkt_bytes=1388" in result.errors[0]
+    assert "send_ms={}".format(int(send_s * 1000)) in result.errors[0]
+    assert "puback_ms={}".format(int(ack_s * 1000)) in result.errors[0]
+    assert "mqtt_puback_stage=header" in result.errors[0]
+    assert len(transport.published_messages) == 1
+    assert _is_mqtt_preoperational_sync_failure(result, transport, 0)
+    assert _mqtt_sync_indicates_stalled_publish(result) is stalled
+    clean = mqtt_client_module.MQTTClientSyncResult(
+        phase="disconnected", adapter=adapter
+    )
+    invalid = mqtt_client_module.MQTTClientSyncResult(
+        phase="disconnected",
+        adapter=adapter,
+        errors=("mqtt_close_failed:Socket not managed",),
+    )
+    assert not _mqtt_native_socket_poison_detected(result, clean)
+    assert _mqtt_native_socket_poison_detected(result, invalid) is stalled
+
+
 def test_sync_transport_to_client_reports_optional_puback_timeout_when_enabled():
     original_threshold = mqtt_client_module.MQTT_RAW_VERIFY_PUBLISH_BYTES
     mqtt_client_module.MQTT_RAW_VERIFY_PUBLISH_BYTES = 512
