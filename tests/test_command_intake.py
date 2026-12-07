@@ -2067,7 +2067,7 @@ def test_process_inbound_messages_location_config_memory_error_is_contained(
 
     monkeypatch.setattr(
         command_intake,
-        "_process_device_config_message",
+        "_load_device_config_handler",
         raise_memory_error,
     )
 

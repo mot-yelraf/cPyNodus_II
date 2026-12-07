@@ -1476,26 +1476,7 @@ def test_web_runtime_controller_defers_itaot_init_reboot_until_after_response(
                 "request path=/itaot-init apply phase=persist_begin "
                 "writer=direct reload_runtime=0"
             ),
-            "request path=/itaot-init apply phase=persist_targets_begin",
-            (
-                "request path=/itaot-init apply phase=persist_targets_done "
-                "targets=7 sections=Network,MQTT,Profile password_updates=1"
-            ),
-            (
-                "request path=/itaot-init apply phase=persist_open_begin "
-                "file=settings.toml"
-            ),
-            "request path=/itaot-init apply phase=persist_open_done",
-            "request path=/itaot-init apply phase=persist_copy_begin",
-            (
-                "request path=/itaot-init apply phase=persist_copy_done "
-                "copied=2 appended=6 found=7 missing=none"
-            ),
-            "request path=/itaot-init apply phase=persist_flush_done",
-            "request path=/itaot-init apply phase=persist_close_done",
-            "request path=/itaot-init apply phase=persist_validate_done",
-            "request path=/itaot-init apply phase=persist_rotate_begin",
-            "request path=/itaot-init apply phase=persist_rename_done",
+            "request path=/itaot-init apply phase=persist_targets_done",
             (
                 "request path=/itaot-init apply phase=persist_done applied=7 "
                 "time_updates=0 time_keys=none errors=none"
@@ -1572,7 +1553,7 @@ def test_web_runtime_controller_logs_itaot_init_time_updates():
         "request path=/itaot-init phase=parsed time_present=1",
         "request path=/itaot-init apply phase=normalize_begin",
     ]
-    assert log_events[3:20] == [
+    assert log_events[3:10] == [
         (
             "request path=/itaot-init apply phase=normalize_done errors=none "
             "ssid_present=1 password_present=1 hostname_present=1 "
@@ -1588,23 +1569,7 @@ def test_web_runtime_controller_logs_itaot_init_time_updates():
             "request path=/itaot-init apply phase=persist_begin "
             "writer=direct reload_runtime=0"
         ),
-        "request path=/itaot-init apply phase=persist_targets_begin",
-        (
-            "request path=/itaot-init apply phase=persist_targets_done "
-            "targets=12 sections=Network,MQTT,Profile,Time password_updates=1"
-        ),
-        "request path=/itaot-init apply phase=persist_open_begin file=settings.toml",
-        "request path=/itaot-init apply phase=persist_open_done",
-        "request path=/itaot-init apply phase=persist_copy_begin",
-        (
-            "request path=/itaot-init apply phase=persist_copy_done "
-            "copied=2 appended=11 found=12 missing=none"
-        ),
-        "request path=/itaot-init apply phase=persist_flush_done",
-        "request path=/itaot-init apply phase=persist_close_done",
-        "request path=/itaot-init apply phase=persist_validate_done",
-        "request path=/itaot-init apply phase=persist_rotate_begin",
-        "request path=/itaot-init apply phase=persist_rename_done",
+        "request path=/itaot-init apply phase=persist_targets_done",
         (
             "request path=/itaot-init apply phase=persist_done applied=12 "
             "time_updates=5 "
@@ -1614,7 +1579,7 @@ def test_web_runtime_controller_logs_itaot_init_time_updates():
         "request path=/itaot-init apply phase=state_persist_begin",
         "request path=/itaot-init apply phase=state_persist_done",
     ]
-    assert log_events[20:23] == [
+    assert log_events[10:13] == [
         "request path=/itaot-init apply phase=response_ready status=200",
         (
             "request path=/itaot-init phase=applied status=200 accepted=1 "

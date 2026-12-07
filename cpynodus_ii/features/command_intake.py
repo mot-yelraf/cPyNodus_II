@@ -79,7 +79,7 @@ def process_inbound_messages(
             if not str(message.payload_text or "").strip():
                 continue
             try:
-                fast_result = _process_device_config_message(
+                fast_result = _load_device_config_handler()(
                     transport,
                     runtime_config,
                     topic=message.topic,
@@ -662,15 +662,7 @@ def _clear_received_messages(transport):
         transport.received_messages = []
 
 
-def _process_device_config_message(
-    transport,
-    runtime_config,
-    *,
-    topic,
-    payload_text,
-    handled_message_ids=(),
-    settings_root=None,
-):
+def _load_device_config_handler():
     try:
         import gc
 
@@ -679,14 +671,7 @@ def _process_device_config_message(
         pass
     from cpynodus_ii.features.device_config import process_device_config_message
 
-    return process_device_config_message(
-        transport,
-        runtime_config,
-        topic=topic,
-        payload_text=payload_text,
-        handled_message_ids=handled_message_ids,
-        settings_root=settings_root,
-    )
+    return process_device_config_message
 
 
 def _process_calibration_apply_message(
@@ -903,6 +888,11 @@ def _publish_minimal_config_failure(
     error,
 ):
     message_id = _extract_json_string_field(payload_text, "message_id")
+    # A token-bearing config may have failed before reaching the onboarding
+    # handler. Keep its retry out of the successful duplicate response path.
+    handled_id = (
+        "" if _extract_json_string_field(payload_text, "onboard_token") else message_id
+    )
     device_id = _device_id(runtime_config)
     published_count = 0
     errors = (str(error or "config_handler_memory"),)
@@ -914,7 +904,7 @@ def _publish_minimal_config_failure(
             published_count=published_count,
             errors=errors,
             runtime_config=runtime_config,
-            message_id=message_id,
+            message_id=handled_id,
             persistence_mode="volatile",
         )
     try:
@@ -949,7 +939,7 @@ def _publish_minimal_config_failure(
         published_count=published_count,
         errors=errors,
         runtime_config=runtime_config,
-        message_id=message_id,
+        message_id=handled_id,
         persistence_mode="volatile",
     )
 

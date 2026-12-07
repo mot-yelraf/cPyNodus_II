@@ -257,7 +257,6 @@ def build_runtime_meta_payload(
             "password": _obfuscated_password(
                 runtime_config.network.password, runtime_config
             ),
-            "hostname": runtime_config.network.hostname,
             "ipv4addr": str(ip_address or "").strip(),
         },
         "profile": {
@@ -279,6 +278,9 @@ def build_runtime_meta_payload(
         },
         "timestamp": int(time()),
     }
+    # Sensorius can read the top-level hostname on the constrained Pico 2 W.
+    if payload["mcu"] != "pico2w":
+        payload["network"]["hostname"] = runtime_config.network.hostname
 
     if sensor.present:
         sensor_payload = {

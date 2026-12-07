@@ -123,6 +123,28 @@ When the operator requests an OTA package:
 
 ## MQTT Change Review and Regression Investigation
 
+### MQTT packet-size checks
+
+- Review the on-wire size whenever a change affects MQTT topics, payloads,
+  serialization, or QoS. Measure the complete packet using the firmware's
+  encoder or size helper. Include the fixed header with encoded Remaining
+  Length, the topic length prefix, UTF-8 topic and payload bytes, and the
+  packet identifier when QoS requires it.
+- Keep the Pico 2 W retained startup `meta` PUBLISH at or below 1,460 bytes
+  for supported configurations covered by the startup size tests. This is a
+  limit based on observed Pico 2 W TCP behavior. The regression reproduced
+  with a 1,468-byte packet where a 1,456-byte packet worked. Leave room for
+  longer hostnames, topic prefixes, credentials, and optional fields. Use the
+  existing `meta/switch` and `meta/config` snapshots for their documented
+  fields and avoid duplicating values in compact `meta`.
+- When changing startup metadata, update the packet-size coverage in
+  `tests/test_feature_payloads.py` or `tests/test_metadata_snapshot.py`.
+  Include a realistic configuration with a sensor, two switch channels,
+  and populated connection settings. Before claiming a startup or recovery
+  fix, confirm fresh metadata and subsequent traffic at the broker. For a
+  QoS 1 timeout investigation, correlate serial with a broker-side TCP capture
+  to check complete packet delivery and the matching PUBACK.
+
 Before changing an MQTT command path, including switch behavior:
 
 - Compare the proposed path with the existing working path. Review allocations,

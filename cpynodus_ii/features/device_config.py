@@ -1,9 +1,13 @@
-"""Handle MQTT device configuration through a shallow scalar path.
+"""Handle MQTT device configuration on constrained boards.
 
-The handler accepts one Sensorius update per command, keeps startup-sensitive
-writes durable-before-success, and avoids loading the full settings machinery.
+Ordinary commands write one scalar. A pending onboarding session can apply
+the full settings envelope without loading the full settings machinery.
 """
 
+import json
+import os
+
+from cpynodus_ii.core.filesystem import clear_file, readable_path
 from cpynodus_ii.features.command_models import CommandResult
 from cpynodus_ii.features.topics import mqtt_topic
 
@@ -56,7 +60,7 @@ def process_device_config_message(
     handled_message_ids=(),
     settings_root=None,
 ):
-    """Parse, apply, persist, and publish scalar device configuration."""
+    """Apply a scalar config command or a token-gated onboarding envelope."""
     device_id = _device_id(runtime_config)
     if not device_id or topic != mqtt_topic(runtime_config, device_id, "config", "set"):
         return None
@@ -71,16 +75,20 @@ def process_device_config_message(
             runtime_config=runtime_config,
         )
     message_id, updates, token, restart, restart_mode, halt = parsed
-    token_error = _validate_token(settings_root, token)
-    if token_error:
+    pending_token = _pending_onboarding_token(settings_root)
+    onboarding = isinstance(updates, dict)
+    duplicate = _contains(handled_message_ids, message_id)
+    if (pending_token and pending_token != token) or (
+        onboarding and not pending_token and not duplicate
+    ):
         return _failure(
-            transport, runtime_config, topic, message_id, token_error, accepted=False
+            transport, runtime_config, topic, message_id,
+            "onboard_token_invalid", accepted=False,
         )
     if halt and (restart or updates):
         return _failure(
             transport, runtime_config, topic, message_id, "halt_requires_empty_payload"
         )
-    duplicate = _contains(handled_message_ids, message_id)
     _ack(transport, runtime_config, message_id, duplicate=duplicate)
     if duplicate:
         _result(
@@ -135,6 +143,10 @@ def process_device_config_message(
             reboot_requested=True,
             reboot_mode=restart_mode,
         )
+    if onboarding:
+        return _apply_onboarding_config(
+            transport, runtime_config, topic, message_id, updates, settings_root
+        )
     if len(updates) != 1:
         _result(
             transport,
@@ -155,7 +167,9 @@ def process_device_config_message(
         )
     normalized = []
     for update in updates:
-        item = _normalize(runtime_config, update)
+        item = _normalize(
+            runtime_config, update["section"], update["key"], update["value"]
+        )
         if item is None:
             _result(transport, runtime_config, message_id, False, 0, "config_rejected")
             return CommandResult(
@@ -228,10 +242,8 @@ def process_device_config_message(
 
 def _parse(payload_text):
     try:
-        import json
-
         payload = json.loads(str(payload_text or "").strip())
-    except (ImportError, ValueError):
+    except ValueError:
         return None
     if not isinstance(payload, dict):
         return None
@@ -245,6 +257,7 @@ def _parse(payload_text):
         if str(payload.get("restart_mode", "soft") or "").lower() == "hard"
         else "soft"
     )
+    token = str(payload.get("onboard_token", "") or "").strip()
     body = payload.get("payload") or {}
     if not isinstance(body, dict):
         return None
@@ -263,6 +276,8 @@ def _parse(payload_text):
                 }
             )
     elif isinstance(body.get("settings"), dict):
+        if token and not (halt or restart) and body["settings"]:
+            return message_id, body["settings"], token, False, restart_mode, False
         for section, values in body["settings"].items():
             if not isinstance(values, dict):
                 return None
@@ -279,17 +294,16 @@ def _parse(payload_text):
     return (
         message_id,
         tuple(updates),
-        str(payload.get("onboard_token", "") or "").strip(),
+        token,
         restart,
         restart_mode,
         halt,
     )
 
 
-def _normalize(runtime_config, update):
-    section = str(update.get("section", "") or "").strip()
-    key = str(update.get("key", "") or "").strip().upper()
-    value = update.get("value")
+def _normalize(runtime_config, section, key, value):
+    section = str(section or "").strip()
+    key = str(key or "").strip().upper()
     if section in _SETTINGS_KEYS and key in _SETTINGS_KEYS[section]:
         return {"section": section, "key": key, "value": value, "file": "settings.toml"}
     if section == "Sensor" and key == "LOCATION":
@@ -349,6 +363,114 @@ def _normalize(runtime_config, update):
             "file": _sensor_file(runtime_config),
         }
     return None
+
+
+def _apply_onboarding_config(
+    transport, runtime_config, topic, message_id, settings, root
+):
+    reply_topic = mqtt_topic(
+        runtime_config, _device_id(runtime_config), "config", "result"
+    )
+    try:
+        from cpynodus_ii.features.toml_batch import write_toml_batch
+
+        updates, files = _prepare_onboarding_updates(runtime_config, settings)
+        for filename in files:
+            os.stat(_join(root, filename))
+        error = ""
+        for filename, targets in files.items():
+            error = write_toml_batch(_join(root, filename), targets)
+            if error:
+                break
+        if not error:
+            _apply_all(runtime_config, updates)
+            clear_file(_join(root, "onboarding_state.json"))
+    except ValueError:
+        error = "config_rejected"
+    except OSError:
+        error = "persistence_failed"
+    except MemoryError:
+        error = "config_persist_memory"
+    except RuntimeError as exc:
+        if "pystack exhausted" not in str(exc).lower():
+            raise
+        error = "config_persist_pystack"
+    if error:
+        _result(
+            transport, runtime_config, message_id, False, 0, error, topic=reply_topic
+        )
+        # The response carries the ID. Leave it out of the handled-ID cache
+        # while the token is pending so the same envelope can finish on retry.
+        return CommandResult(
+            phase="error",
+            topic=topic,
+            command_type="config",
+            published_count=2,
+            errors=(error,),
+            runtime_config=runtime_config,
+            persistence_mode="failed",
+        )
+    _result(
+        transport, runtime_config, message_id, True, len(updates), topic=reply_topic
+    )
+    return CommandResult(
+        phase="published",
+        topic=topic,
+        command_type="config",
+        published_count=2,
+        runtime_config=runtime_config,
+        message_id=message_id,
+        persistence_mode="persisted",
+        ntp_resync_requested=_has_time(updates),
+    )
+
+
+def _prepare_onboarding_updates(runtime_config, settings):
+    from cpynodus_ii.core.obfuscation import encode_password
+    from cpynodus_ii.features.toml_batch import format_toml_scalar
+
+    sections = list(settings.items())
+    for parent, key, section in (
+        ("Calibration", "System", "Calibration.System"),
+        ("Calibration", "Device", "Calibration.Device"),
+        ("Display", "Style", "Display.Style"),
+        ("Sensor", "Sensor", "Sensor"),
+        ("Switch", "Switch", "Switch"),
+    ):
+        values = settings.get(parent)
+        if isinstance(values, dict) and isinstance(values.get(key), dict):
+            sections.append((section, values[key]))
+
+    updates = []
+    files = {}
+    for section, values in sections:
+        if not isinstance(values, dict):
+            raise ValueError("settings_section_invalid")
+        for key, value in values.items():
+            update = _normalize(runtime_config, section, key, value)
+            if update is None:
+                continue
+            filename = update["file"]
+            target_section = update["section"]
+            key = update["key"]
+            if filename == "switch.toml":
+                if not runtime_config.switch.present or key.endswith("_LAST_STATE"):
+                    continue
+            elif filename != "settings.toml" and not runtime_config.sensor.present:
+                continue
+            if isinstance(value, (dict, list)):
+                raise ValueError("settings_value_invalid")
+            if key in ("TZ_OFFSET", "PORT", "HTTPPORT", "AP_CHANNEL"):
+                int(value or 0)
+            elif target_section.startswith("Calibration.") or target_section == "NPK":
+                float(value or 0)
+            if key == "PASSWORD" and target_section in ("Network", "MQTT"):
+                value = encode_password(value, hostname=runtime_config.network.hostname)
+            targets = files.setdefault(filename, {}).setdefault(target_section, {})
+            if key not in targets:
+                targets[key] = format_toml_scalar(value)
+                updates.append(update)
+    return updates, files
 
 
 def _persist_all(runtime_config, updates, settings_root):
@@ -516,7 +638,7 @@ def _failure(transport, runtime_config, topic, message_id, error, accepted=True)
         published_count=2,
         errors=(error,),
         runtime_config=runtime_config,
-        message_id=message_id,
+        message_id=message_id if accepted else "",
     )
 
 
@@ -542,6 +664,8 @@ def _result(
     duplicate=False,
     restart=False,
     restart_mode="soft",
+    *,
+    topic=None,
 ):
     payload = {
         "message_id": message_id,
@@ -554,7 +678,8 @@ def _result(
         payload["restart"] = True
         payload["restart_mode"] = restart_mode
     transport.publish(
-        mqtt_topic(runtime_config, _device_id(runtime_config), "config", "result"),
+        topic
+        or mqtt_topic(runtime_config, _device_id(runtime_config), "config", "result"),
         payload,
         retain=False,
     )
@@ -601,33 +726,22 @@ def _meta(runtime_config, message_id, updates):
     }
 
 
-def _validate_token(root, token):
+def _pending_onboarding_token(root):
     if root is None:
         return ""
     path = _join(root, "onboarding_state.json")
     try:
-        import os
-
-        from cpynodus_ii.core.filesystem import readable_path
-
         path = readable_path(path)
         if os.stat(path)[6] <= 0:
             return ""
-        import json
-
         with open(path, "r") as handle:
             state = json.load(handle)
     except (OSError, ValueError):
         return ""
-    expected = (
+    return (
         str(state.get("onboard_token", "") or "").strip()
         if isinstance(state, dict)
         else ""
-    )
-    return (
-        ""
-        if not expected or expected == str(token or "").strip()
-        else "onboard_token_invalid"
     )
 
 
@@ -635,8 +749,6 @@ def _clear_token(root):
     if root is None:
         return
     try:
-        from cpynodus_ii.core.filesystem import clear_file
-
         clear_file(_join(root, "onboarding_state.json"))
     except OSError:
         pass

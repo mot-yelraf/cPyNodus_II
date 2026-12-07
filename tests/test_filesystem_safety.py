@@ -209,8 +209,8 @@ def _writer_case(kind, path):
             config, updates[0], settings_root=path.parent
         )
     if kind == "web":
-        return lambda: web_services._rewrite_itaot_settings_file(
-            str(path), updates, ((section, key, '"new"'),), None
+        return lambda: web_services._write_itaot_settings_file(
+            str(path), {section: {key: '"new"'}}
         )
     writer = {
         "time": time_config._write_time_file,
@@ -265,9 +265,10 @@ def test_writers_close_both_files_on_non_oserror(tmp_path, monkeypatch, kind, fa
     assert path.read_bytes() == original
 
 
-def test_scalar_persistence_uses_at_most_two_firmware_frames(tmp_path):
+@pytest.mark.parametrize("kind", ["scalar", "web"])
+def test_persistence_uses_at_most_two_firmware_frames(tmp_path, kind):
     path = tmp_path / "settings.toml"
-    path.write_text('[Network]\nSSID = "old"\n')
+    writer = _writer_case(kind, path)
     depths = []
 
     def profile(frame, event, arg):
@@ -283,12 +284,30 @@ def test_scalar_persistence_uses_at_most_two_firmware_frames(tmp_path):
     previous = sys.getprofile()
     sys.setprofile(profile)
     try:
-        assert (
-            scalar_persistence.write_toml_scalar(path, "Network", "SSID", "new") == ()
-        )
+        assert not writer()
     finally:
         sys.setprofile(previous)
     assert max(depths) <= 2
+
+
+def test_web_writer_preserves_unrelated_lines_and_retains_original(tmp_path):
+    path = tmp_path / "settings.toml"
+    original = '# Device settings\n[Network]\nSSID = "old"\n[Time]\nTZ = "UTC"'
+    path.write_text(original)
+
+    assert not web_services._write_itaot_settings_file(
+        str(path),
+        {
+            "Network": {"SSID": '"new"', "HOSTNAME": '"co2-abc123"'},
+            "Profile": {"ACTIVE_PROFILE": '"sensorius"'},
+        },
+    )
+
+    assert path.read_text() == (
+        '# Device settings\n[Network]\nSSID = "new"\nHOSTNAME = "co2-abc123"\n'
+        '[Time]\nTZ = "UTC"\n\n[Profile]\nACTIVE_PROFILE = "sensorius"\n'
+    )
+    assert path.with_suffix(".toml.bak").read_text() == original
 
 
 def test_log_trim_failure_preserves_live_log(tmp_path, monkeypatch):
@@ -400,7 +419,7 @@ def test_malformed_onboarding_json_closes_reader(tmp_path, monkeypatch):
         return handle
 
     monkeypatch.setattr(builtins, "open", tracking_open)
-    assert device_config._validate_token(tmp_path, "token") == ""
+    assert device_config._pending_onboarding_token(tmp_path) == ""
     assert len(opened) == 1
     assert opened[0].closed
 
