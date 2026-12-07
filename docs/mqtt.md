@@ -146,6 +146,9 @@ current contract:
   MQTT recovery, even if the local socket eventually reports all bytes sent.
   This prevents approximately ten-second Pico 2 W socket stalls from being
   counted as successful while broker-visible traffic is absent.
+  Failed raw QoS 1 publishes log the send duration separately from the PUBACK
+  wait. During startup, a slow send followed by a PUBACK failure and invalid
+  socket close uses the existing native socket hard-reset path.
 - Current Nodus IPv4 is runtime state only. It is published in retained `meta`
   as `network.ipv4addr` when available and is not persisted in
   `settings.toml`.
