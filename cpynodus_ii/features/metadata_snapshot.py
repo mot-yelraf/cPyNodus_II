@@ -126,6 +126,8 @@ def add_configuration_snapshot(payload, config, root=None, *, compact=False):
                 and section == "Network"
                 and key in ("SSID", "HOSTNAME", "PASSWORD")
             ):
+                if key == "HOSTNAME" and "hostname" not in payload["network"]:
+                    continue
                 if key == "PASSWORD":
                     from cpynodus_ii.features.payloads import _obfuscated_password
 

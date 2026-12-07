@@ -284,7 +284,7 @@ The payload must include:
   `mcu`, `config_topic`
 - `capabilities`
 - `status.heartbeat_topic`
-- `network.ssid`, `network.password`, `network.hostname`, `network.ipv4addr`
+- `network.ssid`, `network.password`, `network.ipv4addr`
 - `profile.active_profile`
 - `mqtt.broker`, `mqtt.broker_ip`, `mqtt.active_broker`, `mqtt.port`,
   `mqtt.use_tls`, `mqtt.base_topic`, and configured `mqtt.username` /
@@ -301,6 +301,9 @@ The payload must include:
 
 `type` remains the device class (`nodus`). `mcu` is the board target identifier
 for the running firmware. Verified `mcu` values are `pico2w` and `xesp32s3`.
+Use the top-level `hostname` for device settings. The optional duplicate
+`network.hostname` remains in XIAO ESP32-S3 payloads and older firmware.
+Pico 2 W omits it to keep the retained startup packet small.
 
 `sensor.hardware` is the concrete sensor hardware family when known. Current
 I2C values are `BME280`, `BME680`, `VEML7700`, `AHTx0`, `SCD30`, and `SCD4x`.

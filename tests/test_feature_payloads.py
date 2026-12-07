@@ -170,7 +170,8 @@ def test_runtime_meta_payload_includes_sensor_and_switch_topics():
     assert payload["device_id"] == "aqi-x943fm"
     assert payload["mcu"] == "pico2w"
     assert payload["network"]["ssid"] == "PeaceHill"
-    assert payload["network"]["hostname"] == "aqi-x943fm"
+    assert payload["hostname"] == "aqi-x943fm"
+    assert "hostname" not in payload["network"]
     assert payload["network"]["ipv4addr"] == "10.0.0.44"
     assert payload["network"]["password"] != "wifi-secret"
     assert (
@@ -265,17 +266,23 @@ def test_runtime_meta_payload_reports_soil_variant_as_hardware():
     assert payload["sensor"]["hardware"] == "soil_7in1"
 
 
-def test_runtime_meta_payload_uses_selected_board_profile_for_mcu(monkeypatch):
+def test_runtime_meta_payload_uses_selected_board_profile_for_mcu(
+    monkeypatch, tmp_path
+):
     monkeypatch.setenv("NODUS_BOARD_PROFILE", "xesp32s3")
+    (tmp_path / "settings.toml").write_text('[Network]\nHOSTNAME = "saved-xiao"\n')
     runtime_config = RuntimeConfig(
         network=NetworkConfig(hostname="xiao-node"),
         mqtt=MQTTConfig(base_topic="nodus"),
         sensor=DetectedSensor(sensor_id="xiao-node"),
     )
 
-    payload = build_runtime_meta_payload(runtime_config, version="0.1.0")
+    payload = build_runtime_meta_payload(
+        runtime_config, version="0.1.0", settings_root=tmp_path
+    )
 
     assert payload["mcu"] == "xesp32s3"
+    assert payload["network"]["hostname"] == "saved-xiao"
 
 
 def test_onboarding_hello_payload_reports_device_type_and_mcu(monkeypatch):
@@ -606,6 +613,61 @@ def test_avpd_switch_runtime_meta_packet_stays_under_single_mss():
     assert "username" not in payload["mqtt"]
     assert "password" not in payload["mqtt"]
     assert packet_size <= 1460
+
+
+def test_pico2w_aqi_two_switch_meta_keeps_halt_below_observed_mss(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("NODUS_BOARD_PROFILE", "pico2w")
+    password = "0123456789abcdef" * 4
+    (tmp_path / "settings.toml").write_text(
+        '[Network]\nHOSTNAME = "aqi-x943fm"\nSSID = "PeaceHill"\n'
+        'PASSWORD = "{}"\n[MQTT]\nBROKER_IP = ""\n'.format(password)
+    )
+    (tmp_path / "sensor_i2c.toml").write_text(
+        "[Calibration.Device]\nALTITUDE_METERS = 0.0\n"
+    )
+    runtime_config = RuntimeConfig(
+        active_profile="sensorius",
+        network=NetworkConfig(hostname="aqi-x943fm"),
+        mqtt=MQTTConfig(
+            broker="sensorius-hub-3.local", broker_ip="10.0.0.239", base_topic="nodus"
+        ),
+        sensor=DetectedSensor(
+            family="i2c",
+            interface="i2c",
+            device="aqi",
+            sensor_id="aqi-x943fm",
+            serial_number="x943fm",
+            location="Unknown",
+        ),
+        switch=SwitchConfig(
+            present=True,
+            device_id="switch-x943fm",
+            serial_number="x943fm",
+            channel_count=2,
+            channels=(
+                SwitchChannelConfig(key="SWITCH_1", channel_id="S1-x943fm"),
+                SwitchChannelConfig(key="SWITCH_2", channel_id="S2-x943fm"),
+            ),
+        ),
+    )
+    payload = build_runtime_meta_payload(
+        runtime_config,
+        version="v0.26.341.2",
+        active_broker="10.0.0.239",
+        ip_address="10.0.0.243",
+        settings_root=tmp_path,
+    )
+
+    assert payload["hostname"] == "aqi-x943fm"
+    assert payload["capabilities"]["halt"] is True
+    assert payload["sensor"]["hardware"] == "BME680"
+    assert payload["switch"]["channel_count"] == 2
+    topic = "nodus/aqi-x943fm/meta"
+    encoded = json.dumps(payload, separators=(",", ":"))
+    assert _mqtt_publish_packet_size(topic, encoded, qos=1) <= 1460
+    assert "hostname" not in payload["network"]
 
 
 def test_switch_meta_payload_includes_channel_topic_map_with_pin_fields():

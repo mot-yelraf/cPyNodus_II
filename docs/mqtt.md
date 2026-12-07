@@ -28,6 +28,7 @@ wins.
 - Nodus publishes retained compact `nodus/<device_id>/meta` on
   connect/reconnect. The `sensor.hardware` field reports the concrete sensor
   family when known while logical device IDs remain unchanged.
+  Pico 2 W publishes the hostname once, in the top-level `hostname` field.
 - Nodus publishes retained `nodus/<device_id>/meta/switch` in the startup
   identity publish batch when switch channels are present.
 - Nodus publishes retained `nodus/<device_id>/meta/config`, advertised by
