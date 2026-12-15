@@ -291,7 +291,7 @@ def _invalid_web_update(update):
     elif not boolean and not isinstance(value, str):
         return True
     if section == "Profile" and key == "ACTIVE_PROFILE":
-        return value not in ("nodusweb", "sensorius", "weewx", "homeassistant")
+        return value not in ("nodusweb", "sensorius", "weewx", "homeassistant", "uwn")
     return False
 
 

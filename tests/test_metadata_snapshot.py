@@ -360,9 +360,14 @@ def test_split_snapshot_contains_full_configuration_and_saved_display(tmp_path):
     assert compact["sensor"]["calibration"] == {"Device": {"ALTITUDE_METERS": 1719}}
 
 
-def test_saved_fixture_split_packets_stay_under_single_mss():
+@pytest.mark.parametrize("profile", ("sensorius", "uwn"))
+def test_saved_fixture_split_packets_stay_under_single_mss(
+    profile, monkeypatch, tmp_path
+):
     from pathlib import Path
+    from shutil import copytree
 
+    from cpynodus_ii import __version__
     from cpynodus_ii.core.mqtt_client import _mqtt_publish_packet_size
     from cpynodus_ii.core.settings import Settings
     from cpynodus_ii.features.payloads import (
@@ -370,16 +375,32 @@ def test_saved_fixture_split_packets_stay_under_single_mss():
         build_switch_meta_payload,
     )
 
-    root = Path(__file__).parent / "fixtures/sensor_switch"
+    monkeypatch.setenv("NODUS_BOARD_PROFILE", "pico2w")
+    root = copytree(
+        Path(__file__).parent / "fixtures/sensor_switch", tmp_path / "device"
+    )
+    settings_path = root / "settings.toml"
+    settings = settings_path.read_text()
+    settings = settings.replace(
+        'ACTIVE_PROFILE = "sensorius"', f'ACTIVE_PROFILE = "{profile}"'
+    )
+    settings = settings.replace('USERNAME = ""', 'USERNAME = "nodus"')
+    settings = settings.replace('PASSWORD = ""', 'PASSWORD = "mqtt-test-42"')
+    settings_path.write_text(settings)
     config = Settings.from_directory(root).runtime_config()
+    assert config.sensor.present
+    assert config.switch.channel_count == 2
     payloads = {
         "meta": build_runtime_meta_payload(
-            config, version="v0.26.263.1", settings_root=root
+            config, version=__version__, ip_address="192.0.2.25", settings_root=root
         ),
         "meta/config": build_configuration_meta_payload(config, settings_root=root),
         "meta/switch": build_switch_meta_payload(config, settings_root=root),
     }
     assert payloads["meta"]["capabilities"]["halt"] is True
+    assert payloads["meta"]["profile"]["active_profile"] == profile
+    assert payloads["meta"]["mqtt"]["username"] == "nodus"
+    assert payloads["meta"]["mqtt"]["password"]
     for suffix, payload in payloads.items():
         topic = "nodus/{}/{}".format(config.sensor.sensor_id, suffix)
         assert (

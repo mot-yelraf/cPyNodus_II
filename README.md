@@ -191,6 +191,7 @@ and suitability for your class or workshop is especially welcome.
 | `sensorius` | Headless MQTT operation managed by Sensorius |
 | `homeassistant` | Headless MQTT operation with Home Assistant discovery |
 | `weewx` | Headless MQTT publishing for the included WeeWX integration |
+| `uwn` | Headless MQTT publishing for [Universal Weather Node (UWN)](docs/mqtt.md#universal-weather-node) as a sensor data source |
 
 AP mode remains available for initial setup and network recovery. Normal
 runtime web pages are intentionally disabled for the headless MQTT profiles.

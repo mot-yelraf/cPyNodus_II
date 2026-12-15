@@ -7,7 +7,8 @@ CircuitPython `10.2.1`. Nodus devices support sensor-only, switch-only, and
 combined sensor+switch configurations. They can be provisioned through AP
 bootstrap, the local `nodusweb` UI/API, or the Sensorius Add Device flow. After
 provisioning, MQTT-enabled profiles publish telemetry and subscribe to
-control/config topics through a Sensorius, WeeWX, or Home Assistant MQTT broker.
+control/config topics through a shared broker. Sensorius, WeeWX, Home
+Assistant, and Universal Weather Node can consume Nodus telemetry.
 
 Sensorius Automatio Instrumentorum, or Sensorius, is the companion system that monitors and manages deployed Nodus devices. Nodus can also publish Home Assistant MQTT discovery/config topics directly when `ACTIVE_PROFILE = "homeassistant"`.
 
@@ -353,6 +354,9 @@ In normal mode the device:
   - In normal mode, the built-in webserver is intentionally not started in this profile.
   - Provision the device in `nodusweb`/AP mode first, then reboot into `homeassistant`.
   - Once the device is operating in `homeassistant`, changes are currently expected through `settings.toml` edits or by returning the device to provisioning mode.
+- `uwn` is a headless MQTT profile for using Nodus as a Universal Weather Node
+  network sensor. It uses the shared `[MQTT]` settings and starts NTP after
+  network bring-up. See [Universal Weather Node setup](mqtt.md#universal-weather-node).
 
 ## Sensor Auto-Detect
 
@@ -733,8 +737,9 @@ the primary gate for switch-enabled operation on normal boots.
   channels pass that check, Nodus treats the device as not switch-enabled.
 - If only one switch is installed, only that channel is enabled/populated in `switch.toml`.
 
-Under MQTT profiles, automations are implemented by Sensorius, WeeWX, or Home
-Assistant and commands use each channel's MQTT `config/set` topic. Under
+Sensorius, WeeWX, and Home Assistant automations send commands to each
+channel's MQTT `config/set` topic. Universal Weather Node integration is
+sensor-only. Under
 `nodusweb`, switch devices can instead execute local Sensorius-compatible rules
 from `automations.toml`, excluding Astral conditions. Local rules use the latest
 normal NodusWeb sensor sample and direct switch service without MQTT. See
@@ -814,10 +819,8 @@ persists `SWITCH_#_LAST_STATE` when the filesystem is writable.
 - Retained `nodus/<device_id>/meta` includes the current runtime Nodus station
   IPv4 as `network.ipv4addr` when available. This value is not persisted in
   `settings.toml` and can change after DHCP lease changes or reconnects.
-- Implemented Home Assistant corner case:
-  - when `ACTIVE_PROFILE=homeassistant` or `ACTIVE_PROFILE=weewx`, Nodus skips the normal-mode webserver in both ROFS and RWFS
-  - this policy exists because these networked MQTT-only profiles are intended to run without the normal local web UI path
-  - AP/nodusweb mode remains the supported provisioning path before switching into either profile
+- All MQTT profiles skip the normal-mode webserver in both ROFS and RWFS.
+  Provision through AP mode or `nodusweb` before switching to an MQTT profile.
 
 ## Project Layout
 

@@ -83,6 +83,8 @@ Bootstrap rules:
 - Keep onboarding protocol state out of normal TOML config schema.
 - If `mqtt.active_profile` is omitted and `mqtt.broker_host` is present,
   infer `ACTIVE_PROFILE = "sensorius"`.
+- Explicit `mqtt.active_profile` values are `nodusweb`, `sensorius`, `weewx`,
+  `homeassistant`, and `uwn`.
 - `mqtt.broker_ip` is optional. `mqtt.broker_host` remains the source of truth;
   Nodus refreshes `BROKER_IP` from the resolver during startup and MQTT
   recovery, then persists the refreshed IP after MQTT connects successfully.

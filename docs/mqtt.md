@@ -64,6 +64,38 @@ wins.
   dispatch and streaming scalar TOML persistence; they do not enter the
   general command handler or full-document TOML serializer.
 
+## Universal Weather Node
+
+The `uwn` profile publishes the standard non-retained `nodus-sensor-data/v1`
+payload. Universal Weather Node 4.1.6 can read it through its generic JSON
+network-sensor input. This integration is for sensor readings. Nodus uses
+`switch.toml` to determine which local relay channels are enabled.
+
+Host tests cover Nodus provisioning and MQTT payload generation. Live UWN
+ingestion remains unverified because UWN hardware was unavailable.
+
+1. Provision Nodus through AP mode or `nodusweb`. On **Profile & MQTT**, select
+   `uwn`, set the broker connection details, and restart.
+2. On Universal Weather Node, turn on **Settings → Outputs → MQTT** and
+   configure the same broker.
+3. Under **Settings → Sources → Network sensors**, set **Source** to **MQTT** and
+   **Format** to **JSON, every number is a value**. Set **Topic / URL** to the
+   exact topic `<base_topic>/<sensor_id>/data`, for example
+   `nodus/avpd-0kl7sx/data`. The default base topic is `nodus`. Retained device
+   metadata advertises the exact topic in `sensor.data_topic`.
+4. Set **Fresh for** longer than the Nodus publish interval. After a reading
+   arrives, use **Settings → Values** to assign quantities and input units.
+   Common keys include `values_temperature` in °C, `values_rel_humidity` in %,
+   and `values_baro_pressure` in hPa. UWN also imports the numeric
+   `timestamp` field. Use the `values_*` fields as measurement sources.
+
+For a device check on either supported board, subscribe to the exact data topic
+and its device's `meta` and `status/heartbeat` topics before restarting Nodus.
+Verify fresh retained metadata with `profile.active_profile = "uwn"` and new
+heartbeats and data at the broker. Confirm that matching readings appear on UWN
+across several publish intervals and that the values age out when Nodus stops
+sending.
+
 ## Current Topic Families
 
 - `nodus/<device_id>/status/heartbeat`

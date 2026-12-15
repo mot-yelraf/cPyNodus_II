@@ -8,7 +8,7 @@ HOSTNAME = ""
 HTTPPORT = 8000
 
 [Profile]
-ACTIVE_PROFILE = "nodusweb"   # nodusweb | sensorius | weewx | homeassistant
+ACTIVE_PROFILE = "nodusweb"   # nodusweb | sensorius | weewx | homeassistant | uwn
 
 [MQTT]
 BROKER = ""

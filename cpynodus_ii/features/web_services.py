@@ -170,6 +170,7 @@ def normalize_itaot_init_payload(payload):
         "weewx",
         "homeassistant",
         "nodusweb",
+        "uwn",
     }:
         errors.append("mqtt_active_profile_invalid")
 
