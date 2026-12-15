@@ -175,6 +175,10 @@ calibration code trying to manage the radio directly.
   - Home Assistant behavior is further configured in `[HomeAssistant]`.
   - Webserver startup is intentionally skipped in this profile.
   - Devices are expected to be provisioned through AP/nodusweb mode before switching into this profile.
+- `uwn` uses the shared MQTT startup plan and `[MQTT]` broker settings.
+  - NTP sync starts in station mode, and the normal-mode webserver is disabled.
+  - The existing MQTT publish cycle supplies Nodus sensor data to Universal
+    Weather Node's generic JSON network-sensor input.
 - `nodusweb` is the default local-only profile.
   - Webserver startup is started in this profile.
   - NTP sync is started after normal network bring-up.

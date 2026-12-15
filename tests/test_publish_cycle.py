@@ -6,6 +6,8 @@ bookkeeping for enabled runtime features.
 
 from types import SimpleNamespace
 
+import pytest
+
 from cpynodus_ii.core.config import (
     DetectedSensor,
     HomeAssistantConfig,
@@ -339,9 +341,11 @@ def test_switch_meta_cycle_publishes_retained_split_topic():
     assert payload["channels"][0]["set_topic"] == "nodus/S1-x943fm/config/set"
 
 
-def test_sensor_cycle_publishes_non_retained_sensor_data():
+@pytest.mark.parametrize("profile", ("sensorius", "uwn"))
+def test_sensor_cycle_publishes_non_retained_sensor_data(profile):
     transport = MQTTTransport("broker.local", 1883)
     runtime_config = RuntimeConfig(
+        active_profile=profile,
         network=NetworkConfig(hostname="aqi-x943fm"),
         sensor=DetectedSensor(
             family="i2c",
@@ -360,6 +364,7 @@ def test_sensor_cycle_publishes_non_retained_sensor_data():
     assert result.published_count == 1
     assert result.topics == ("nodus/aqi-x943fm/data",)
     assert transport.published_messages[-1].retain is False
+    assert transport.published_messages[-1].payload["schema"] == "nodus-sensor-data/v1"
     assert transport.published_messages[-1].payload["values"]["Air Quality"] == 80
     assert "metrics" not in transport.published_messages[-1].payload
 

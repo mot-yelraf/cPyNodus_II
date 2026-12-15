@@ -111,7 +111,7 @@ def _setup_page(page, payload, *, event_logger=None):
             values = payload["mqtt"]
             stage = "profiles"
             profiles = []
-            for profile in ("nodusweb", "sensorius", "weewx", "homeassistant"):
+            for profile in ("nodusweb", "sensorius", "weewx", "homeassistant", "uwn"):
                 selected = " selected" if profile == payload["profile"] else ""
                 profiles.append(
                     '<option value="{}"{}>{}</option>'.format(

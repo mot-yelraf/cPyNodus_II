@@ -8,6 +8,8 @@ import builtins
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
+
 from cpynodus_ii.core.config import (
     DetectedSensor,
     I2CConfig,
@@ -38,7 +40,13 @@ def test_normalize_itaot_init_payload_requires_bootstrap_fields():
     assert "mqtt_broker_port_required" in normalized["errors"]
 
 
-def test_apply_itaot_init_payload_persists_existing_settings_fields_only():
+@pytest.mark.parametrize(
+    ("profile_fields", "expected_profile"),
+    [({}, "sensorius"), ({"active_profile": "uwn"}, "uwn")],
+)
+def test_apply_itaot_init_payload_persists_existing_settings_fields_only(
+    profile_fields, expected_profile
+):
     with TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
         (tmpdir_path / "settings.toml").write_text(
@@ -57,6 +65,7 @@ def test_apply_itaot_init_payload_persists_existing_settings_fields_only():
                     "broker_host": "sensorius-broker.local",
                     "broker_ip": "10.0.0.248",
                     "broker_port": 1883,
+                    **profile_fields,
                 },
             },
             runtime_config,
@@ -70,7 +79,7 @@ def test_apply_itaot_init_payload_persists_existing_settings_fields_only():
     assert result.status_code == 200
     assert result.accepted is True
     assert result.rebooting is True
-    assert settings.active_profile == "sensorius"
+    assert settings.active_profile == expected_profile
     assert settings.network.ssid == "TestWiFi"
     assert settings.network.password == "secretpass"
     assert settings.network.hostname == "co2-w9umh8"
@@ -78,7 +87,7 @@ def test_apply_itaot_init_payload_persists_existing_settings_fields_only():
     assert settings.mqtt.broker_ip == "10.0.0.248"
     assert settings.mqtt.port == 1883
     assert onboarding_state["onboard_token"] == "token-123"
-    assert onboarding_state["active_profile"] == "sensorius"
+    assert onboarding_state["active_profile"] == expected_profile
     assert "onboard_token" not in settings_text
     assert "token-123" not in settings_text
     assert "secretpass" not in settings_text

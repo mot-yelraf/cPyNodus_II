@@ -812,6 +812,7 @@ def test_web_configuration_surfaces_render_on_separate_routes():
     assert 'href="/setup" class="active"' in setup
     assert 'href="/time-setup" class="active"' in time
     assert 'href="/mqtt-setup" class="active"' in mqtt
+    assert '<option value="uwn">uwn</option>' in mqtt
     assert 'href="/display-setup" class="active"' in display
     assert 'href="/calibration" class="active"' in calibration
     assert 'href="/switch-setup" class="active"' in switch

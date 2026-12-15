@@ -1,9 +1,9 @@
 # cPyNodus II User Guide
 
 cPyNodus II is firmware for Nodus environmental sensors and relay controllers.
-Depending on its selected profile, a Nodus can operate through its own small
-local web interface or as a headless MQTT device managed by Sensorius, WeeWX,
-or Home Assistant.
+Depending on its selected profile, a Nodus can operate through its local web
+interface or publish readings over MQTT for Sensorius, WeeWX, Home Assistant,
+or Universal Weather Node (UWN).
 
 This guide begins with a prepared device that can boot normally or enter AP
 mode. It does not describe installing CircuitPython, building firmware,
@@ -186,8 +186,10 @@ Save & Restart button. Check the save result, especially on a read-only device.
 
 ![Independent NodusWeb Profile and MQTT page with anonymized broker credentials](<../assets/screenshots/nodusweb-profile-and-mqtt.png>)
 
-The profile selector offers `nodusweb`, `sensorius`, `weewx`, and
-`homeassistant`. MQTT profiles use the shared fields:
+The profile selector offers `nodusweb`, `sensorius`, `weewx`, `homeassistant`,
+and `uwn`. Choose `uwn` to use Nodus as a
+[Universal Weather Node sensor](#universal-weather-node-uwn).
+MQTT profiles use the shared fields:
 
 - **Broker**: canonical MQTT broker hostname;
 - **Username** and **Password**: broker credentials when required;
@@ -349,8 +351,34 @@ the physical sensor family detected by Nodus.
   `homeassistant`. Later changes currently require supported MQTT management,
   direct settings maintenance, or returning the device to provisioning mode.
 
-An unavailable local URL under `sensorius`, `weewx`, or `homeassistant` is
-therefore expected behavior, not evidence that the device has failed.
+### Universal Weather Node (UWN)
+
+The `uwn` profile publishes Nodus readings to a shared MQTT broker. UWN reads
+them as a network sensor. The integration is for sensor readings only. Live
+ingestion remains unverified because UWN hardware was unavailable.
+
+1. While Nodus is in AP mode or running `nodusweb`, find the sensor ID under
+   **Nodus Info → Device Info**. Then open **Profile & MQTT**, choose `uwn`,
+   enter the broker connection settings, and select **Save & Restart**.
+2. In UWN, enable MQTT under **Settings → Outputs → MQTT** and configure the
+   same broker.
+3. In UWN, open **Settings → Sources → Network sensors** and choose an available
+   slot. Set **Source** to **MQTT** and **Format** to
+   **JSON, every number is a value**. Enter `<base_topic>/<sensor_id>/data` in
+   **Topic / URL**. For example, with the default base topic and sensor ID
+   `avpd-0kl7sx`, enter `nodus/avpd-0kl7sx/data`. The retained Nodus MQTT
+   metadata also gives the exact topic in `sensor.data_topic`.
+4. Set **Fresh for** longer than the Nodus publish interval. After the first
+   reading appears, open **Settings → Values** to assign quantities and units.
+   Common fields are `values_temperature` in °C, `values_rel_humidity` in %,
+   and `values_baro_pressure` in hPa.
+
+If UWN shows no readings, check that new messages arrive at the broker on the
+exact topic, then compare it with UWN's **Topic / URL** setting.
+See [UWN MQTT verification](mqtt.md#universal-weather-node).
+
+The normal local web interface is available in `nodusweb`. For headless MQTT
+profiles, check the integration or broker after restart.
 
 ## Operating Tips and Troubleshooting
 

@@ -506,7 +506,7 @@ class RuntimeConfig:
     @property
     def mqtt_enabled(self):
         """Return whether the active profile uses MQTT."""
-        return self.active_profile in {"sensorius", "weewx", "homeassistant"}
+        return self.active_profile in {"sensorius", "weewx", "homeassistant", "uwn"}
 
     @property
     def web_enabled(self):
@@ -521,6 +521,7 @@ class RuntimeConfig:
             "sensorius",
             "weewx",
             "homeassistant",
+            "uwn",
         }
 
     @property

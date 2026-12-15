@@ -184,6 +184,13 @@ The active runtime profile is configured in `settings.toml` under `[Profile]`:
   - normal-mode webserver disabled by design
   - provision in `nodusweb`/AP mode first, then reboot into `homeassistant`
   - NTP sync enabled after network bring-up
+- `ACTIVE_PROFILE = "uwn"`
+  - MQTT enabled using the shared `[MQTT]` connection settings
+  - NTP sync enabled after network bring-up
+  - normal-mode webserver disabled
+  - select `uwn` in **Profile & MQTT** while in `nodusweb`/AP mode, then reboot
+  - configure [Universal Weather Node](mqtt.md#universal-weather-node) to read
+    the device's sensor data
 
 ## MQTT section
 
