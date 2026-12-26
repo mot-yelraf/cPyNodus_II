@@ -44,6 +44,7 @@ TARGET_CIRCUITPYTHON = {
     "pico2w": "9.2.8",
     "xesp32s3": "10.2.1",
 }
+TARGET_CIRCUITPYTHON_OVERRIDES = {"pico2w": ("11.0.1",)}
 MPY_SOURCE_EXCEPTIONS = {
     "boot.py",
     "code.py",
@@ -110,17 +111,14 @@ def build_ota_package(
     signing_key="",
     key_id="",
     target=DEFAULT_PLATFORM,
+    circuitpython_version=None,
     compiled_root=None,
 ):
     """Create an OTA package directory and return the manifest dictionary."""
     repo_path = Path(repo_root)
     out_path = Path(out_dir)
-    platform = _normalize_target(target)
-    circuitpython = TARGET_CIRCUITPYTHON[platform]
-    compiled_path = (
-        Path(compiled_root)
-        if compiled_root
-        else repo_path / "build" / "firmware" / platform
+    platform, circuitpython, compiled_path = _resolve_compiled_target(
+        repo_path, target, circuitpython_version, compiled_root
     )
     from_ref = str(from_tag)
     to_ref = str(to_tag)
@@ -150,6 +148,11 @@ def build_ota_package(
         elif _git_path_exists(repo_path, from_ref, path) and path not in deleted:
             deleted.append(path)
 
+    if any(_is_python_module_path(path) for path in selected):
+        _validate_compiled_root(
+            compiled_path, platform, circuitpython, _version_at_ref(repo_path, to_ref)
+        )
+
     if out_path.exists():
         shutil.rmtree(out_path)
     files_root = out_path / "files"
@@ -160,12 +163,6 @@ def build_ota_package(
     for path in sorted(selected):
         package_path = path
         if _is_python_module_path(path):
-            _validate_compiled_root(
-                compiled_path,
-                platform,
-                circuitpython,
-                _version_at_ref(repo_path, to_ref),
-            )
             package_path = "{}.mpy".format(path[:-3])
             artifact_path = compiled_path / Path(package_path)
             if not artifact_path.is_file():
@@ -247,17 +244,14 @@ def build_worktree_ota_package(
     signing_key="",
     key_id="",
     target=DEFAULT_PLATFORM,
+    circuitpython_version=None,
     compiled_root=None,
 ):
     """Create an OTA package from files currently present in the worktree."""
     repo_path = Path(repo_root)
     out_path = Path(out_dir)
-    platform = _normalize_target(target)
-    circuitpython = TARGET_CIRCUITPYTHON[platform]
-    compiled_path = (
-        Path(compiled_root)
-        if compiled_root
-        else repo_path / "build" / "firmware" / platform
+    platform, circuitpython, compiled_path = _resolve_compiled_target(
+        repo_path, target, circuitpython_version, compiled_root
     )
     selected = []
     excludes = set(str(path) for path in (exclude or ()))
@@ -278,6 +272,11 @@ def build_worktree_ota_package(
         if source.exists() and source.is_file() and path not in selected:
             selected.append(path)
 
+    if any(_is_python_module_path(path) for path in selected):
+        _validate_compiled_root(
+            compiled_path, platform, circuitpython, _version_from_worktree(repo_path)
+        )
+
     if out_path.exists():
         shutil.rmtree(out_path)
     files_root = out_path / "files"
@@ -289,12 +288,6 @@ def build_worktree_ota_package(
     for path in sorted(selected):
         package_path = path
         if _is_python_module_path(path):
-            _validate_compiled_root(
-                compiled_path,
-                platform,
-                circuitpython,
-                _version_from_worktree(repo_path),
-            )
             package_path = "{}.mpy".format(path[:-3])
             artifact_path = compiled_path / Path(package_path)
             if not artifact_path.is_file():
@@ -802,6 +795,11 @@ def main(argv=None):
     common_package_args.add_argument("--exclude", action="append")
     common_package_args.add_argument("--signing-key", required=True)
     common_package_args.add_argument("--key-id", default="")
+    common_package_args.add_argument(
+        "--circuitpython-version",
+        help="select the CircuitPython build (11.0.1 for pico2w; "
+        "defaults: pico2w=9.2.8, xesp32s3=10.2.1)",
+    )
 
     package_parser = subparsers.add_parser("package", parents=[common_package_args])
     package_parser.add_argument("--from", dest="from_tag", required=True)
@@ -867,6 +865,7 @@ def main(argv=None):
             signing_key=args.signing_key,
             key_id=args.key_id,
             target=args.target,
+            circuitpython_version=args.circuitpython_version,
             compiled_root=args.compiled_root,
         )
         log(
@@ -887,6 +886,7 @@ def main(argv=None):
             signing_key=args.signing_key,
             key_id=args.key_id,
             target=args.target,
+            circuitpython_version=args.circuitpython_version,
             compiled_root=args.compiled_root,
         )
         log(
@@ -1161,11 +1161,23 @@ def _is_python_module_path(path):
     return str(path).startswith("cpynodus_ii/") and str(path).endswith(".py")
 
 
-def _normalize_target(target):
+def _resolve_compiled_target(repo_path, target, circuitpython_version, compiled_root):
     platform = str(target or DEFAULT_PLATFORM).strip().lower()
     if platform not in TARGET_CIRCUITPYTHON:
         raise OTAPackageError("unsupported_target:{}".format(platform))
-    return platform
+    default_version = TARGET_CIRCUITPYTHON[platform]
+    circuitpython = str(circuitpython_version or default_version).strip()
+    default_root = repo_path / "build" / "firmware" / platform
+    if circuitpython != default_version:
+        if circuitpython not in TARGET_CIRCUITPYTHON_OVERRIDES.get(platform, ()):
+            raise OTAPackageError(
+                "unsupported_circuitpython_version:{}:{}".format(
+                    platform, circuitpython
+                )
+            )
+        default_root /= circuitpython
+    compiled_path = Path(compiled_root) if compiled_root else default_root
+    return platform, circuitpython, compiled_path
 
 
 def _validate_compiled_root(compiled_root, target, circuitpython, project_version):

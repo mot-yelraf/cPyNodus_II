@@ -8,7 +8,7 @@ Prepare an editor, host Python environment, build tools, and serial terminal.
 Explain which tools run on your computer and which code runs on the Pico.
 Allow 60–90 minutes, plus downloads. Hardware is not needed for this lesson.
 
-The course uses a **Raspberry Pi Pico 2 W**, **CircuitPython 9.2.8**, one
+The course uses a **Raspberry Pi Pico 2 W**, **CircuitPython 11.0.1**, one
 **BME280**, and **S1**. XIAO ESP32-S3 Sense is extra credit outside the core
 lessons. Keep one terminal tab for host commands and a second for the board's
 serial console. Blocks marked `sh` run on your computer; REPL examples run on
@@ -94,22 +94,22 @@ Avoid automatic whole-repository formatting while working through a small lab.
 
 ## 4. Prepare the firmware build inputs
 
-Read [nodus_mpy.sh](../../scripts/nodus_mpy.sh). It requires a host-executable
-`mpy-cross` that reports **CircuitPython 9.2.8** and **mpy v6.3**, plus a
-complete compatible 9.x MPY library bundle. A generic MicroPython compiler or
-a newer CircuitPython compiler is not an interchangeable substitute.
+For the recommended Pico 2 W setup, use a host-executable `mpy-cross` that
+reports **CircuitPython 11.0.1** and **mpy v6.3**, plus a complete compatible
+**Adafruit CircuitPython 11.x MPY bundle**. Lesson 4 selects this release with
+`--circuitpython-version 11.0.1`.
 
 The instructor should supply a tested compiler for each host OS/CPU and the
-course bundle. CircuitPython's [9.2.8 release](https://github.com/adafruit/circuitpython/releases/tag/9.2.8)
-and [library downloads](https://circuitpython.org/libraries) are the upstream
-sources. Prefer the course-pinned 9.x bundle; a newest download is not evidence
-of compatibility with the project's tested dependencies.
+course bundle. Follow the
+[compiler build steps](../circuitpython_11_migration.md#2-build-the-matching-host-compiler-and-cpynodus-ii)
+if you need to build the matching compiler. Download the 11.x MPY bundle from
+[CircuitPython Libraries](https://circuitpython.org/libraries).
 
 Set these example variables to the actual extracted paths, keeping the quotes:
 
 ```sh
 export MPY_CROSS_PICO2W="/absolute/path/to/course/mpy-cross"
-export NODUS_LIB_SOURCE="/absolute/path/to/course/9.x-bundle/lib"
+export NODUS_LIB_SOURCE="/absolute/path/to/course/11.x-bundle/lib"
 "$MPY_CROSS_PICO2W" --version
 bash scripts/nodus_mpy.sh --help
 bash scripts/deploy_nodus.sh --help

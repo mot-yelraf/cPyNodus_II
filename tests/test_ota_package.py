@@ -169,7 +169,10 @@ def test_build_ota_package_includes_board_templates_and_root_def_deletes(tmp_pat
     ) == template_payload
 
 
-def test_build_ota_package_uses_compiled_modules_and_deletes_sources(tmp_path):
+@pytest.mark.parametrize("circuitpython", ["9.2.8", "11.0.1"])
+def test_build_ota_package_uses_compiled_modules_and_deletes_sources(
+    tmp_path, circuitpython
+):
     repo = _init_repo(tmp_path / "repo")
     _write(repo / "cpynodus_ii" / "__init__.py", '__version__ = "v0.26.123.3"\n')
     _write(repo / "cpynodus_ii" / "app.py", "APP = 1\n")
@@ -186,7 +189,9 @@ def test_build_ota_package_uses_compiled_modules_and_deletes_sources(tmp_path):
     compiled_payload = b"compiled-app"
     (compiled / "cpynodus_ii").mkdir(parents=True)
     (compiled / "cpynodus_ii" / "app.mpy").write_bytes(compiled_payload)
-    _write_build_info(compiled, project_version="v0.26.123.3")
+    _write_build_info(
+        compiled, project_version="v0.26.123.3", circuitpython=circuitpython
+    )
 
     manifest = build_ota_package(
         repo,
@@ -194,10 +199,11 @@ def test_build_ota_package_uses_compiled_modules_and_deletes_sources(tmp_path):
         "tagB",
         tmp_path / "package",
         target="pico2w",
+        circuitpython_version=circuitpython,
         compiled_root=compiled,
     )
 
-    assert manifest["target"] == {"platform": "pico2w", "circuitpython": "9.2.8"}
+    assert manifest["target"] == {"platform": "pico2w", "circuitpython": circuitpython}
     assert manifest["delete"] == ["cpynodus_ii/app.py"]
     assert manifest["files"] == [
         {
@@ -394,9 +400,26 @@ def test_build_worktree_ota_package_includes_current_file(tmp_path):
 
 def test_nodus_ota_cli_package_worktree_command(tmp_path):
     repo = _init_repo(tmp_path / "repo")
-    _write(repo / "cpynodus_ii" / "__init__.py", '__version__ = "v0.26.123.13"\n')
-    _write(repo / "code.py", "VALUE = 2\n")
+    version = "v0.26.123.13"
+    _write(repo / "cpynodus_ii" / "__init__.py", f'__version__ = "{version}"\n')
+    _write(repo / "cpynodus_ii" / "app.py", "VALUE = 2\n")
+    compiled = repo / "build" / "firmware" / "pico2w" / "11.0.1"
+    _write_build_info(compiled, project_version=version, circuitpython="11.0.1")
+    artifact = compiled / "cpynodus_ii" / "app.mpy"
+    artifact.parent.mkdir()
+    artifact.write_bytes(b"compiled-app")
     signing_key = _write_signing_key(tmp_path)
+
+    with pytest.raises(
+        OTAPackageError,
+        match=r"compiled_build_info_mismatch:circuitpython:11\.0\.1!=9\.2\.8",
+    ):
+        build_worktree_ota_package(
+            repo,
+            tmp_path / "package",
+            include=("cpynodus_ii/app.py",),
+            compiled_root=compiled,
+        )
 
     exit_code = ota_package.main(
         [
@@ -407,8 +430,10 @@ def test_nodus_ota_cli_package_worktree_command(tmp_path):
             str(tmp_path / "package"),
             "--package-id",
             "ota-working-test",
+            "--circuitpython-version",
+            "11.0.1",
             "--include",
-            "code.py",
+            "cpynodus_ii/app.py",
             "--signing-key",
             str(signing_key),
         ]
@@ -419,7 +444,20 @@ def test_nodus_ota_cli_package_worktree_command(tmp_path):
         (tmp_path / "package" / "manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["package_id"] == "ota-working-test"
-    assert [entry["path"] for entry in manifest["files"]] == ["code.py"]
+    assert manifest["target"] == {"platform": "pico2w", "circuitpython": "11.0.1"}
+    assert [entry["path"] for entry in manifest["files"]] == ["cpynodus_ii/app.mpy"]
+    assert manifest["delete"] == ["cpynodus_ii/app.py"]
+    assert (tmp_path / "package" / "manifest.sig").is_file()
+
+
+def test_build_ota_package_rejects_unsupported_target_version(tmp_path):
+    with pytest.raises(OTAPackageError, match="unsupported_circuitpython_version"):
+        build_worktree_ota_package(
+            tmp_path,
+            tmp_path / "package",
+            target="xesp32s3",
+            circuitpython_version="11.0.1",
+        )
 
 
 def test_prepare_fwupdate_publishes_mqtt_prepare_payload():
@@ -745,14 +783,14 @@ def _write(path, text):
     path.write_text(text, encoding="utf-8")
 
 
-def _write_build_info(path, *, project_version):
+def _write_build_info(path, *, project_version, circuitpython="9.2.8"):
     _write(
         path / "BUILD_INFO",
         "\n".join(
             (
                 "format=cpynodus-mpy-build-v1",
                 "target=pico2w",
-                "circuitpython=9.2.8",
+                f"circuitpython={circuitpython}",
                 "mpy_abi=mpy v6.3",
                 "project_version={}".format(project_version),
                 "",

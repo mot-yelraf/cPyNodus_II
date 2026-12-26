@@ -4,6 +4,10 @@ This note describes how to take a Seeed Studio XIAO ESP32-S3 or XIAO
 ESP32-S3 Sense from factory state to a Mac-mounted CircuitPython volume at
 `/Volumes/CIRCUITPY`.
 
+The project recommends CircuitPython 11.0.1 for the Pico 2 W setup and
+lessons. For XIAO ESP32-S3 Sense, follow the verified 10.2.1 procedure below.
+The project's 11.0.1 compiled USB deployment currently supports Pico 2 W.
+
 Verified `xesp32s3` runtime for cPyNodus_II:
 
 - Board family: Seeed Studio XIAO ESP32-S3 / XIAO ESP32-S3 Sense

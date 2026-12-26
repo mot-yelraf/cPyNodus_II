@@ -8,6 +8,7 @@ REQUIRED_MPY_ABI="mpy v6.3"
 PICO2W_LIB_SOURCE="$ROOT_DIR/../mcu_libs/circuitPython_9.2.8/libs/adafruit-circuitpython-bundle-9.x-mpy-20250314/lib"
 XESP32S3_LIB_SOURCE="$ROOT_DIR/../mcu_libs/circuitPython_10.x.x/adafruit-circuitpython-bundle-10.x-mpy-20260606/lib"
 CP1031_LIB_SOURCE="$ROOT_DIR/../mcu_libs/circuitPython_10.x.x/adafruit-circuitpython-bundle-10.x-mpy-20261030/lib"
+CP1101_LIB_SOURCE="$ROOT_DIR/../mcu_libs/circuitPython_11.x.x/adafruit-circuitpython-bundle-11.x-mpy-20261225/lib"
 
 COMPILER=""
 COMPILER_VERSION=""
@@ -54,9 +55,9 @@ Options:
                       Aliases: pico2w-mpy, xesp32s3-mpy.
                       Default: pico2w.
   --circuitpython-version VALUE
-                      Select 10.3.1 for either target, or its existing default:
-                      pico2w=9.2.8, xesp32s3=10.2.1.
-                      10.3.1 builds use build/firmware/<target>/10.3.1/.
+                      Select 11.0.1 for Pico 2 W or 10.3.1 for either target.
+                      Defaults: pico2w=9.2.8, xesp32s3=10.2.1.
+                      Opt-in builds use build/firmware/<target>/<version>/.
   --compiler VALUE    Path to a CircuitPython-compatible mpy-cross.
                       Defaults to target-specific MPY_CROSS_* env vars,
                       $MPY_CROSS, then known local target candidates.
@@ -111,20 +112,20 @@ configure_target() {
       ;;
   esac
 
-  if [[ -n "$CIRCUITPY_VERSION_OVERRIDE" ]]; then
-    if [[ "$CIRCUITPY_VERSION_OVERRIDE" != "$TARGET_CIRCUITPY_VERSION" \
-       && "$CIRCUITPY_VERSION_OVERRIDE" != "10.3.1" ]]; then
-      echo "Unsupported CircuitPython $CIRCUITPY_VERSION_OVERRIDE for $TARGET; use $TARGET_CIRCUITPY_VERSION or 10.3.1." >&2
-      exit 2
-    fi
+  TARGET_BUILD_ROOT="$BUILD_ROOT/$TARGET"
+  if [[ -n "$CIRCUITPY_VERSION_OVERRIDE" && "$CIRCUITPY_VERSION_OVERRIDE" != "$TARGET_CIRCUITPY_VERSION" ]]; then
+    case "$TARGET:$CIRCUITPY_VERSION_OVERRIDE" in
+      *:10.3.1) default_lib_source="$CP1031_LIB_SOURCE" ;;
+      pico2w:11.0.1) default_lib_source="$CP1101_LIB_SOURCE" ;;
+      *)
+        echo "Unsupported CircuitPython $CIRCUITPY_VERSION_OVERRIDE for $TARGET. See --help for supported versions." >&2
+        exit 2
+        ;;
+    esac
     TARGET_CIRCUITPY_VERSION="$CIRCUITPY_VERSION_OVERRIDE"
+    TARGET_BUILD_ROOT="$TARGET_BUILD_ROOT/$TARGET_CIRCUITPY_VERSION"
   fi
   TARGET_COMPILER_VERSION_TOKEN="CircuitPython $TARGET_CIRCUITPY_VERSION"
-  TARGET_BUILD_ROOT="$BUILD_ROOT/$TARGET"
-  if [[ "$TARGET_CIRCUITPY_VERSION" == "10.3.1" ]]; then
-    default_lib_source="$CP1031_LIB_SOURCE"
-    TARGET_BUILD_ROOT="$TARGET_BUILD_ROOT/10.3.1"
-  fi
   TARGET_LIB_SOURCE="${TARGET_LIB_SOURCE:-$default_lib_source}"
   PACKAGE_OUT="$TARGET_BUILD_ROOT/cpynodus_ii"
   LIB_OUT="$TARGET_BUILD_ROOT/lib"
@@ -142,7 +143,14 @@ find_compiler() {
     return 0
   fi
 
-  if [[ "$TARGET_CIRCUITPY_VERSION" == "10.3.1" ]]; then
+  if [[ "$TARGET_CIRCUITPY_VERSION" == "11.0.1" ]]; then
+    candidates=(
+      "${MPY_CROSS_PICO2W:-}"
+      "${MPY_CROSS:-}"
+      "$ROOT_DIR/../mcu_libs/circuitpython-11.0.1/mpy-cross/build/mpy-cross"
+    )
+    command_candidates=(mpy-cross)
+  elif [[ "$TARGET_CIRCUITPY_VERSION" == "10.3.1" ]]; then
     case "$TARGET" in
       pico2w) candidates=("${MPY_CROSS_PICO2W:-}") ;;
       xesp32s3) candidates=("${MPY_CROSS_XESP32S3:-}") ;;
@@ -315,7 +323,7 @@ compile_package() {
   if [[ $CLEAN -eq 1 ]]; then
     if [[ $DRY_RUN -eq 1 ]]; then
       echo "Would clean artifacts in $TARGET_BUILD_ROOT"
-    elif [[ "$TARGET_CIRCUITPY_VERSION" == "10.3.1" ]]; then
+    elif [[ "$TARGET_BUILD_ROOT" != "$BUILD_ROOT/$TARGET" ]]; then
       rm -rf "$TARGET_BUILD_ROOT"
     else
       # Default artifacts share their parent with opt-in version directories.

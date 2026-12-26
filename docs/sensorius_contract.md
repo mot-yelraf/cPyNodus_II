@@ -1077,6 +1077,9 @@ Implemented behavior:
 - `/ota/begin` verifies the detached RSA/SHA-256 signature over the exact
   manifest bytes before accepting content. Every mutating HTTP request must
   carry the one-use `X-Nodus-OTA-Session` value established by prepare.
+- The receiver requires `target.circuitpython` to match the running
+  CircuitPython release. Sensorius forwards the signed manifest unchanged.
+  See the [OTA guide](ota.md#manifest).
 - cPyNodus II does not accept unsigned v1 manifests after OTA signing is
   installed.
 - OTA HTTP mode self-aborts and reboots after five minutes without

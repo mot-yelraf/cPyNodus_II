@@ -29,8 +29,10 @@ as the sender, and one physical Nodus at a time.
 
 ## Constraints
 
-- OTA package targets are board-specific. Verified targets are `pico2w` on
-  CircuitPython `9.2.8` and `xesp32s3` on CircuitPython `10.2.1`.
+- OTA packages target a board and a CircuitPython release. The builder accepts
+  `pico2w` on `9.2.8` (default) or `11.0.1` and `xesp32s3` on `10.2.1`.
+  The receiver checks the manifest against the board and the running
+  CircuitPython release.
 - OTA payloads must use target-specific compiled `.mpy` files for all
   CircuitPython modules except the required source-file exceptions `boot.py`,
   `safemode.py`, `code.py`, `dataclass.py`, and `dataclasses.py`. No other `.py` file may
@@ -116,6 +118,9 @@ Remaining hardware work is fault injection, profile/device matrix soak testing,
 large-package limits, and on-device validation of the boot-health rollback.
 The signed v2 authentication path still requires on-device timing and heap
 validation on both supported boards before broad field deployment.
+
+Pico 2 W OTA on CircuitPython 11.0.1 requires a separate end-to-end hardware
+check. See [Pico 2 W on CircuitPython 11.0.1](#pico-2-w-on-circuitpython-1101).
 
 ## High-Level Architecture
 
@@ -303,6 +308,43 @@ The tool avoids requiring Sensorius during early development. `push` publishes
 the MQTT prepare command when requested and calls Nodus OTA HTTP endpoints
 against a single device.
 
+### Pico 2 W on CircuitPython 11.0.1
+
+1. Use the [USB migration guide](circuitpython_11_migration.md) to install
+   CircuitPython 11.0.1 and a Nodus application build that checks the running
+   interpreter during OTA. Verify the interpreter and the installed Nodus
+   version. Keep the device in application-writable mode and provision the
+   trusted OTA public key during USB deployment.
+2. Check out the destination Nodus release. Set `FROM_TAG` to the tag for the
+   application currently installed on the device, `TO_TAG` to the destination
+   tag, and `OTA_SIGNING_KEY` to the private key that matches the device's
+   trusted public key. Compile and package for the same CircuitPython release:
+
+   ```sh
+   scripts/nodus_mpy.sh --target pico2w --circuitpython-version 11.0.1 --clean
+   python scripts/nodus_ota.py package \
+     --from "$FROM_TAG" --to "$TO_TAG" \
+     --target pico2w --circuitpython-version 11.0.1 \
+     --out "build/ota/${FROM_TAG}_to_${TO_TAG}_pico2w_cp11.0.1" \
+     --signing-key "$OTA_SIGNING_KEY"
+   ```
+
+   Both `package` and `package-worktree` select
+   `build/firmware/pico2w/11.0.1/` by default with this flag. With
+   `--compiled-root`, point to a build with matching `BUILD_INFO`, including
+   the CircuitPython and destination Nodus versions.
+3. Inspect `manifest.json` for `target.platform = pico2w`,
+   `target.circuitpython = 11.0.1`, and the installed Nodus version in
+   `requires.version`. Confirm that every packaged `cpynodus_ii/` module is
+   present as an `.mpy` and has its matching `.py` path in `delete`.
+4. Use the [Sensorius flow](#sensorius-flow) on a test device. Capture the
+   broker-visible prepare ACK and result, HTTP transfer and commit in serial
+   and Sensorius, and a fresh retained `meta.version`, heartbeat, and resumed
+   telemetry from the broker after reboot. Record the board, interpreter,
+   application versions, profile, filesystem mode, package size, and any
+   recovery events. The existing Sensorius service accepts the signed manifest
+   format and displays its CircuitPython target.
+
 ## Manifest
 
 Use a compact schema that is easy for CircuitPython to validate incrementally.
@@ -360,9 +402,10 @@ Manifest rules:
   are preserved unless listed explicitly in `files`.
 - `ota-public-key.json` is preserved. Generated packages do not deploy or
   delete device-specific OTA trust identity.
-- `target.platform` should match the deploy target, currently `pico2w` or
-  `xesp32s3`; `target.circuitpython` should match that target's verified
-  CircuitPython runtime.
+- `target.platform` must match the deploy target, currently `pico2w` or
+  `xesp32s3`. `target.circuitpython` must match the running interpreter's
+  major, minor, and patch version. A mismatch returns
+  `manifest_circuitpython_mismatch` from `/ota/begin`.
 - `requires.version` must exactly match installed firmware. There is no force
   or downgrade bypass.
 - `manifest.sig` signs the exact `manifest.json` bytes and identifies the

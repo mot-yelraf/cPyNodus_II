@@ -46,6 +46,7 @@ def build_repo(tmp_path):
         "circuitPython_9.2.8/libs/adafruit-circuitpython-bundle-9.x-mpy-20250314",
         "circuitPython_10.x.x/adafruit-circuitpython-bundle-10.x-mpy-20260606",
         "circuitPython_10.x.x/adafruit-circuitpython-bundle-10.x-mpy-20261030",
+        "circuitPython_11.x.x/adafruit-circuitpython-bundle-11.x-mpy-20261225",
     )
     for root in roots:
         for entry in LIB_ENTRIES:
@@ -222,9 +223,26 @@ def test_build_rejects_unsupported_runtime(build_repo, target, version):
 
 
 @pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync unavailable")
-@pytest.mark.parametrize("target", ["pico2w", "xesp32s3"])
-def test_deploy_1031_builds_and_stages_selected_version(build_repo, target):
-    compiler = make_compiler(build_repo, "10.3.1")
+@pytest.mark.parametrize(
+    "target,version,bundle_date",
+    [
+        ("pico2w", "10.3.1", "20261030"),
+        ("xesp32s3", "10.3.1", "20261030"),
+        ("pico2w", "11.0.1", "20261225"),
+    ],
+)
+def test_deploy_builds_and_stages_selected_version(
+    build_repo, target, version, bundle_date
+):
+    compiler = make_compiler(build_repo, version)
+    if version == "11.0.1":
+        discovered = (
+            build_repo.parent
+            / "mcu_libs/circuitpython-11.0.1/mpy-cross/build/mpy-cross"
+        )
+        discovered.parent.mkdir(parents=True)
+        compiler.rename(discovered)
+        compiler = None
     destination = build_repo / "destination"
     destination.mkdir()
     (destination / "settings.toml").write_text("preserve settings\n")
@@ -241,17 +259,17 @@ def test_deploy_1031_builds_and_stages_selected_version(build_repo, target):
         "--content",
         target + "-mpy",
         "--circuitpython-version",
-        "10.3.1",
+        version,
         compiler=compiler,
     )
     assert result.returncode == 0, result.stderr
-    assert "--circuitpython-version 10.3.1" in result.stdout
+    assert f"--circuitpython-version {version}" in result.stdout
     assert (package / "sample.mpy").exists()
     assert not (package / "sample.py").exists()
     assert (destination / "settings.toml").read_text() == "preserve settings\n"
-    info = build_repo / "build/firmware" / target / "10.3.1/BUILD_INFO"
-    assert "circuitpython=10.3.1\n" in info.read_text()
-    assert "20261030" in (destination / "lib/adafruit_ntp.mpy").read_bytes().decode()
+    info = build_repo / "build/firmware" / target / version / "BUILD_INFO"
+    assert f"circuitpython={version}\n" in info.read_text()
+    assert bundle_date in (destination / "lib/adafruit_ntp.mpy").read_bytes().decode()
 
 
 @pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync unavailable")
