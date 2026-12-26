@@ -12,15 +12,14 @@ board before replacing its interpreter or application files.
 The student/operator performs the USB copy steps. Automated agents do not
 write to `/Volumes/CIRCUITPY` or deploy to the mounted board.
 
-## 1. Flash CircuitPython 9.2.8
+## 1. Flash CircuitPython 11.0.1
 
 1. Open the official [Pico 2 W download page](https://circuitpython.org/board/raspberry_pi_pico2_w/).
-   Use **Previous Versions of CircuitPython** to locate the **9.2.8** UF2 for
-   `raspberry_pi_pico2_w`. The English filename is
-   `adafruit-circuitpython-raspberry_pi_pico2_w-en_US-9.2.8.uf2`.
-   The course deliberately uses the repository-verified version even when the
-   page offers a newer default. Pico, Pico W, and Pico 2 without W are different
-   download targets. This is CircuitPython, not a MicroPython image.
+   Select the **11.0.1** UF2 for `raspberry_pi_pico2_w`. If the page features a
+   different release, look under **Previous Versions of CircuitPython**.
+   The English filename is
+   `adafruit-circuitpython-raspberry_pi_pico2_w-en_US-11.0.1.uf2`.
+   Pico, Pico W, and Pico 2 without W are separate download targets.
 2. With power disconnected and the RW jumper open, hold **BOOTSEL**, connect
    the USB data cable, and release BOOTSEL when the bootloader volume appears.
    Pico 2 normally labels this volume **RP2350**. See the official
@@ -29,7 +28,7 @@ write to `/Volumes/CIRCUITPY` or deploy to the mounted board.
    Linux file manager. Wait for the copy and automatic reboot to finish. The
    bootloader volume disappears and **CIRCUITPY** appears. Do not copy the UF2
    onto the later CIRCUITPY filesystem.
-4. Read `boot_out.txt` on CIRCUITPY and confirm CircuitPython **9.2.8** and the
+4. Read `boot_out.txt` on CIRCUITPY and confirm CircuitPython **11.0.1** and the
    Pico 2 W identity. Record the result; no Nodus code has been deployed yet.
 
 On macOS, CIRCUITPY normally mounts at `/Volumes/CIRCUITPY`. Linux desktops

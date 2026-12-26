@@ -88,9 +88,12 @@ Nodus is a headless IoT node with the following core responsibilities:
 - Optional UART/Modbus soil sensor
 - Optional relay switches
 
-Firmware requirements:
-- Pico2 W / `pico2w`: CircuitPython 9.2.8 (verified)
-- XIAO ESP32-S3 Sense / `xesp32s3`: CircuitPython 10.2.1 (verified)
+**We recommend CircuitPython 11.0.1 for cPyNodus II.** Use it for new
+Pico 2 W USB deployments and the guided lessons. The 11.0.1 build and USB
+staging have passed host checks. On-device validation is pending.
+
+Verified runtime baselines are CircuitPython 9.2.8 for Pico 2 W and 10.2.1
+for XIAO ESP32-S3 Sense. Use the [OTA guide](ota.md) for supported OTA targets.
 
 For factory XIAO setup, see
 [XIAO ESP32-S3 CircuitPython Bring-Up](./xiao_esp32s3_circuitpython_bringup.md).
@@ -99,8 +102,10 @@ See `docs/pinout.md` for the Nodus wiring pinout.
 
 ## Quick start (device)
 
-1. Install the matching CircuitPython build on the target board.
-2. Copy this repo to the device filesystem (CIRCUITPY).
+1. Install CircuitPython 11.0.1 for Pico 2 W or follow the XIAO bring-up
+   guide for the verified 10.2.1 setup.
+2. Build and copy the matching Nodus application to CIRCUITPY using the
+   deployment script below.
 3. Use `docs/pinout.md` as guidance to connect sensors, switches, the RW enable pin, and factory reset input.
 4. Reboot the device and allow about a minute for it to self-configure. On a
    clean deploy, Nodus creates `settings.toml` and the detected live sensor and
@@ -127,11 +132,12 @@ Examples:
   - `scripts/deploy_nodus.sh --target pi@raspberrypi:/media/pi/CIRCUITPY --dry-run`
 - Sync runtime files only:
   - `scripts/deploy_nodus.sh --target /Volumes/CIRCUITPY --content runtime`
-- Sync Pico2 W runtime files with compiled firmware modules and 9.x libraries:
+- Sync Pico 2 W runtime files with compiled firmware modules and 9.x libraries
+  for the verified 9.2.8 baseline:
   - `scripts/deploy_nodus.sh --target /Volumes/CIRCUITPY --content pico2w-mpy`
 - Sync XIAO ESP32-S3 runtime files with compiled firmware modules and 10.x libraries:
   - `scripts/deploy_nodus.sh --target /Volumes/CIRCUITPY --content xesp32s3-mpy`
-- Build compiled package artifacts first:
+- Build compiled package artifacts for the verified baselines:
   - `scripts/nodus_mpy.sh --target pico2w`
   - `scripts/nodus_mpy.sh --target xesp32s3`
 - Opt in to CircuitPython 10.3.1 for either MCU:
@@ -152,6 +158,22 @@ Examples:
   matching board's CircuitPython 10.3.1 runtime separately; these scripts build
   and copy application artifacts, not the CircuitPython UF2/BIN. Runtime behavior
   on 10.3.1 remains an operator validation target, not a verified baseline.
+
+- For the recommended CircuitPython 11.0.1 setup on Pico 2 W, install the
+  board's 11.0.1 UF2 separately. The build discovers the matching compiler at
+  `~/Projects/mcu_libs/circuitpython-11.0.1/mpy-cross/build/mpy-cross` and
+  stages dependencies from
+  `~/Projects/mcu_libs/circuitPython_11.x.x/adafruit-circuitpython-bundle-11.x-mpy-20261225/lib`.
+
+  ```sh
+  scripts/nodus_mpy.sh --target pico2w --circuitpython-version 11.0.1 --clean
+  scripts/deploy_nodus.sh --target /Volumes/CIRCUITPY \
+    --content pico2w-mpy --circuitpython-version 11.0.1 --dry-run
+  ```
+
+  Use USB deployment for this setup. Runtime validation on the board is pending.
+  See the [9.2.8 to 11.0.1 migration guide](circuitpython_11_migration.md) for
+  downloads, compiler setup, device backup, flashing, validation, and rollback.
 
 Notes:
 
@@ -176,14 +198,15 @@ Notes:
   requested target, CircuitPython version, MPY ABI, compiler path/version, and
   staged library source. Deploy validates it before syncing so `pico2w-mpy`
   and `xesp32s3-mpy` cannot accidentally deploy the wrong firmware image.
-  With `--circuitpython-version 10.3.1`, all three paths instead live under
-  `build/firmware/<target>/10.3.1/`. Default builds and 10.3.1 builds coexist;
-  `--clean` resets only the selected build's artifacts. Deploy validates
+  Opt-in builds put all three paths under `build/firmware/<target>/<version>/`.
+  Default and opt-in builds coexist. `--clean` resets only the selected
+  build's artifacts. Deploy validates
   the requested version and passes it through to any automatic rebuild.
 - `scripts/nodus_mpy.sh` requires a compiler that reports the matching
   CircuitPython version and emits `mpy v6.3`: Pico2 W uses CircuitPython
   `9.2.8` by default, and XIAO ESP32-S3 defaults to `10.2.1`. Both accept
-  `--circuitpython-version 10.3.1`; other target/version combinations are rejected.
+  `--circuitpython-version 10.3.1`. Pico 2 W also accepts
+  `--circuitpython-version 11.0.1`.
   For 10.3.1 the scripts discover the prebuilt compiler under
   `~/Projects/mcu_libs/circuitPython_10.x.x/mpy-cross-macos-10.3.1-arm64`
   (or `-x86_64`), and stage the selected dependencies from
@@ -195,8 +218,8 @@ Notes:
   `--lib-source` overrides the build script's bundle location. Libraries are
   copied as precompiled `.mpy` files; the project modules are freshly compiled.
   `BUILD_INFO` records both sources. Device import/API compatibility and MQTT
-  stability still require on-device checks. Existing OTA release procedures
-  retain their verified target versions; this option does not migrate OTA.
+  stability still require on-device checks. For Pico 2 W OTA after USB
+  migration, see the [11.0.1 OTA workflow](ota.md#pico-2-w-on-circuitpython-1101).
   Compiler version checks also accept the existing local `-dirty` build suffix
   for the selected release; the full compiler banner remains in `BUILD_INFO`.
 - Target MPY deploys copy the matching compiled artifact for each source

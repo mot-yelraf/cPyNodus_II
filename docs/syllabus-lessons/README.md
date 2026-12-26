@@ -6,7 +6,8 @@ development workstation and unprogrammed board to a tested extension project.
 
 ## Course hardware and software
 
-The primary fixture is a **Raspberry Pi Pico 2 W running CircuitPython 9.2.8**,
+We recommend **CircuitPython 11.0.1** for cPyNodus II. The primary fixture is
+a **Raspberry Pi Pico 2 W running CircuitPython 11.0.1**,
 one **BME280 on I2C bus 0 at 0x76**, one **S1 output**, and a **GP14 RW selector**.
 Use Linux or macOS, Visual Studio Code with Python/Pylance/Ruff, and a terminal
 running `screen` through the repository's `scripts/run_screen` helper.
@@ -33,7 +34,7 @@ REPL use, and deployment. No previous CircuitPython or MQTT setup is assumed.
 | --- | --- | --- | --- |
 | [1](01-development-toolchain.md) | Development toolchain | Set up VS Code, Linux/macOS host tools, pytest, screen, and build inputs. | Tool versions and passing host smoke tests. |
 | [2](02-pico2w-hardware.md) | Pico2 W hardware and RW selector | Wire BME280 at 0x76, S1, and GP14; explain ROFS versus RWFS. | Inspected wiring and filesystem ownership table. |
-| [3](03-circuitpython-and-repl.md) | CircuitPython and serial REPL | Flash 9.2.8, discover /dev endpoints, connect run_screen, and probe I2C. | Version identity, REPL output, and 0x76 scan. |
+| [3](03-circuitpython-and-repl.md) | CircuitPython and serial REPL | Flash 11.0.1, discover /dev endpoints, connect run_screen, and probe I2C. | Version identity, REPL output, and 0x76 scan. |
 | [4](04-deploy-and-first-observations.md) | Deploy and first observations | Build/copy Nodus, bootstrap in RWFS, and observe BME280/S1. | Build/deploy record, sensor samples, switch and persistence observations. |
 | [5](05-startup-and-configuration.md) | Startup and configuration | Trace entrypoints, profile selection, and service dependencies. | Annotated execution graph and configuration tests. |
 | [6](06-sensor-data-flow.md) | Sensor data flow | Trace BME280 calibration and derived metrics using a driver double. | Data-flow diagram and a focused host test. |
@@ -103,5 +104,5 @@ of truth for current behavior:
 Host-side pytest does not execute CircuitPython on a board. Network, socket,
 and reboot claims require hardware evidence; MQTT delivery requires a broker
 capture in addition to console output. External tool-installation references
-are linked within the opening lessons; course firmware versions are pinned to
-the repository's verified targets.
+are linked within the opening lessons. The Pico 2 W 11.0.1 USB build has
+passed host checks. On-device validation is pending.

@@ -11,6 +11,7 @@ import gc
 import hashlib
 import json
 import os
+import sys
 import time
 
 from cpynodus_ii.core.filesystem import clear_file, commit_file, readable_path
@@ -156,6 +157,9 @@ class OtaHttpController:
             )
         except Exception:
             pass
+        if sys.implementation.name == "circuitpython":
+            release = sys.implementation.version
+            self.circuitpython = "{}.{}.{}".format(release[0], release[1], release[2])
 
     def start(self):
         """Initialize the backing HTTP server and register OTA routes."""

@@ -28,7 +28,12 @@ hardware. Host-side tests supplement, but do not replace, on-device validation.
 
 ## Supported hardware
 
-| Target | Board | Verified CircuitPython |
+**We recommend CircuitPython 11.0.1 for cPyNodus II.** Use it for new
+Pico 2 W builds and the guided lessons. The project's 11.0.1 USB build has
+passed host checks, and on-device validation is pending. Follow the verified
+XIAO bring-up procedure or the OTA guide when using those workflows.
+
+| Target | Board | Verified CircuitPython baseline |
 | --- | --- | --- |
 | `pico2w` | Raspberry Pi Pico 2 W | `9.2.8` |
 | `xesp32s3` | Seeed Studio XIAO ESP32-S3 Sense | `10.2.1` |
@@ -54,8 +59,7 @@ for the current board mappings.
   low-voltage wiring and breadboard use. Previous CircuitPython or MQTT setup
   is not required for the guided lessons.
 - The documented course toolchain uses **Linux or macOS**. Host exercises use
-  Python 3.11 or later; firmware runs on the board's verified CircuitPython
-  version from the table above.
+  Python 3.11 or later. The Pico 2 W lessons use CircuitPython 11.0.1.
 - For the Pico course fixture, prepare a Pico 2 W with headers, USB data cable,
   breadboard, jumpers, a 3.3 V-compatible BME280 configurable to I2C address
   `0x76`, the RW mode selector, and the S1 enable/output components. See
@@ -91,8 +95,10 @@ This is a summary for readers who have prepared the tools and wiring. Use
 [Lessons 1–4](docs/syllabus-lessons/README.md) for the complete Pico instructions,
 or the XIAO references above for that board's setup.
 
-1. Install the verified CircuitPython version for your board. Installing the
-   interpreter and copying the Nodus application are separate steps.
+1. Install CircuitPython 11.0.1 on the Pico 2 W. For XIAO ESP32-S3 Sense,
+   follow the [XIAO bring-up guide](docs/xiao_esp32s3_circuitpython_bringup.md)
+   for the verified 10.2.1 setup. Install the interpreter before copying
+   the Nodus application.
 2. Clone the repository and enter its directory:
 
    ```bash
@@ -104,10 +110,10 @@ or the XIAO references above for that board's setup.
    Replace the example paths with actual extracted paths:
 
    ```bash
-   # Pico 2 W: CircuitPython 9.2.8 compiler and compatible 9.x MPY bundle
-   bash scripts/nodus_mpy.sh --target pico2w \
-     --compiler "/absolute/path/to/9.2.8/mpy-cross" \
-     --lib-source "/absolute/path/to/9.x-bundle/lib"
+   # Pico 2 W: CircuitPython 11.0.1 compiler and compatible 11.x MPY bundle
+   bash scripts/nodus_mpy.sh --target pico2w --circuitpython-version 11.0.1 \
+     --compiler "/absolute/path/to/11.0.1/mpy-cross" \
+     --lib-source "/absolute/path/to/11.x-bundle/lib"
    ```
 
    ```bash
@@ -126,10 +132,11 @@ or the XIAO references above for that board's setup.
    ```bash
    # macOS mount example; substitute the actual path on your computer
    bash scripts/deploy_nodus.sh --target /Volumes/CIRCUITPY \
-     --content pico2w-mpy --dry-run
+     --content pico2w-mpy --circuitpython-version 11.0.1 --dry-run
    ```
 
-   Use `--content xesp32s3-mpy` for XIAO. Build immediately before deployment:
+   For the verified XIAO setup, use `--content xesp32s3-mpy` and omit
+   `--circuitpython-version`. Build immediately before deployment:
    an automatic stale-artifact rebuild uses default library lookup rather
    than forwarding the custom `--lib-source` from your earlier build.
 

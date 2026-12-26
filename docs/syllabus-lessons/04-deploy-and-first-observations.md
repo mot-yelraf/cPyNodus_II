@@ -21,16 +21,16 @@ In the host terminal, activate the course environment and set the compiler and
 bundle paths from Lesson 1. From the repository root:
 
 ```sh
-bash scripts/nodus_mpy.sh --target pico2w \
+bash scripts/nodus_mpy.sh --target pico2w --circuitpython-version 11.0.1 \
   --compiler "$MPY_CROSS_PICO2W" \
   --lib-source "$NODUS_LIB_SOURCE"
-cat build/firmware/pico2w/BUILD_INFO
+cat build/firmware/pico2w/11.0.1/BUILD_INFO
 ```
 
-Confirm the metadata identifies `pico2w`, CircuitPython `9.2.8`, the matching
-compiler, and the intended library source. The build creates
-`build/firmware/pico2w/cpynodus_ii/` with `.mpy` modules and stages drivers in
-`build/firmware/pico2w/lib/`. Keep the complete set, not only the BME280 driver.
+Confirm the metadata identifies `pico2w`, CircuitPython `11.0.1`, the matching
+compiler, and the intended library source. Under `build/firmware/pico2w/11.0.1/`,
+the build creates the compiled `cpynodus_ii/` package and stages dependencies
+in `lib/`. Keep the complete staged library directory.
 
 If the compiler or a library entry is missing, stop and correct the course
 inputs. `pip install` of a sensor package on the laptop does not populate the
@@ -84,14 +84,14 @@ Run the preview from the host terminal and inspect the destination and contents:
 
 ```sh
 bash scripts/deploy_nodus.sh --target "$NODUS_MOUNT" \
-  --content pico2w-mpy --dry-run
+  --content pico2w-mpy --circuitpython-version 11.0.1 --dry-run
 ```
 
 Once the preview and build are correct, the operator performs the copy:
 
 ```sh
 bash scripts/deploy_nodus.sh --target "$NODUS_MOUNT" \
-  --content pico2w-mpy
+  --content pico2w-mpy --circuitpython-version 11.0.1
 sync
 ```
 
@@ -194,7 +194,7 @@ station address (`None`) is not a usable URL; the device may be in AP mode,
 not yet connected, or the interruption may have changed network state. Do not
 manually call `wifi.radio.connect()` to create a second startup path. Resume
 Nodus and inspect its join log before retrying. These properties are documented
-in the [CircuitPython 9.2 Wi-Fi API](https://docs.circuitpython.org/en/9.2.x/shared-bindings/wifi/index.html).
+in the [CircuitPython Wi-Fi API](https://docs.circuitpython.org/en/stable/shared-bindings/wifi/index.html).
 
 Nodus attempts to set the radio hostname from the configured HOSTNAME, but
 that assignment is best-effort. The persisted `[Network] HOSTNAME` is the value

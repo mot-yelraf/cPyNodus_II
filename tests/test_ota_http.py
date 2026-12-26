@@ -1171,14 +1171,33 @@ def test_ota_begin_rejects_preserve_conflict(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl unavailable")
-def test_ota_begin_authenticates_exact_v2_manifest(tmp_path):
+@pytest.mark.parametrize(
+    ("runtime_release", "package_release", "accepted"),
+    [
+        ((9, 2, 8, ""), "9.2.8", True),
+        ((11, 0, 1, ""), "11.0.1", True),
+        ((11, 0, 1, ""), "9.2.8", False),
+    ],
+)
+def test_ota_begin_authenticates_and_checks_runtime(
+    tmp_path, monkeypatch, runtime_release, package_release, accepted
+):
+    monkeypatch.setattr(
+        ota_http,
+        "sys",
+        SimpleNamespace(
+            implementation=SimpleNamespace(
+                name="circuitpython", version=runtime_release
+            )
+        ),
+    )
     private_key = tmp_path / "private.pem"
     public_key = tmp_path / "ota-public-key.json"
     key_document = generate_signing_key(private_key, public_key)
     manifest = {
         "schema": "nodus-ota/v2",
         "package_id": "ota-tagA-to-tagB",
-        "target": {"platform": "pico2w", "circuitpython": "9.2.8"},
+        "target": {"platform": "pico2w", "circuitpython": package_release},
         "requires": {"version": "v0.26.123.6"},
         "files": [
             {
@@ -1223,8 +1242,12 @@ def test_ota_begin_authenticates_exact_v2_manifest(tmp_path):
         )
     )
 
-    assert response.status == (200, "OK")
-    assert response.body["accepted"] is True
+    if accepted:
+        assert response.status == (200, "OK")
+        assert response.body["accepted"] is True
+    else:
+        assert response.status == (400, "Bad Request")
+        assert response.body["error"] == "manifest_circuitpython_mismatch"
 
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl unavailable")

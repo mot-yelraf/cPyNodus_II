@@ -63,13 +63,16 @@ of the update result; validation still needs independent broker observations.
    `.py` path in `delete`, and every expected artifact exists. Root entrypoints
    are included only when explicitly needed. Verify the package matches its
    selected board and compiled build metadata.
-5. If building is assigned, first run `scripts/nodus_mpy.sh --target pico2w`
-   with Lesson 4's compiler/library paths. Use the current tag-range command in the OTA
-   contract with instructor-selected refs, compiled root, and signing key.
-   Stop on compiler/tooling gaps; never substitute a source-module package.
+5. If building is assigned, follow the
+   [Pico 2 W 11.0.1 OTA workflow](../ota.md#pico-2-w-on-circuitpython-1101)
+   using Lesson 4's compiler and library bundle and the instructor's refs and
+   signing key. Select `--circuitpython-version 11.0.1` for both commands.
+   Check the package's target and required Nodus application version before
+   a transfer. Stop if the tooling cannot build the required MPY-only package.
 6. Optional supervised transfer follows the OTA runbook. Capture prepare,
    temporary HTTP readiness, verification, commit, reboot, new retained firmware
-   metadata, and resumed heartbeat. Fault injection stays in host tests unless
+   metadata, and resumed heartbeat. Use a test device already running 11.0.1
+   with the updated OTA receiver. Fault injection stays in host tests unless
    the instructor has explicitly planned a disposable-board recovery exercise.
 
 ## Acceptance, hints, and reference answer

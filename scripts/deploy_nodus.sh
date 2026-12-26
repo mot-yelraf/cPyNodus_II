@@ -64,17 +64,17 @@ set_mpy_target_paths() {
       exit 2
       ;;
   esac
-  if [[ -n "$CIRCUITPY_VERSION_OVERRIDE" ]]; then
-    if [[ "$CIRCUITPY_VERSION_OVERRIDE" != "$MPY_TARGET_CIRCUITPY_VERSION" \
-       && "$CIRCUITPY_VERSION_OVERRIDE" != "10.3.1" ]]; then
-      echo "Unsupported CircuitPython $CIRCUITPY_VERSION_OVERRIDE for $MPY_TARGET; use $MPY_TARGET_CIRCUITPY_VERSION or 10.3.1." >&2
-      exit 2
-    fi
-    MPY_TARGET_CIRCUITPY_VERSION="$CIRCUITPY_VERSION_OVERRIDE"
-  fi
   MPY_TARGET_ROOT="$ROOT_DIR/build/firmware/$MPY_TARGET"
-  if [[ "$MPY_TARGET_CIRCUITPY_VERSION" == "10.3.1" ]]; then
-    MPY_TARGET_ROOT="$MPY_TARGET_ROOT/10.3.1"
+  if [[ -n "$CIRCUITPY_VERSION_OVERRIDE" && "$CIRCUITPY_VERSION_OVERRIDE" != "$MPY_TARGET_CIRCUITPY_VERSION" ]]; then
+    case "$MPY_TARGET:$CIRCUITPY_VERSION_OVERRIDE" in
+      *:10.3.1|pico2w:11.0.1) ;;
+      *)
+        echo "Unsupported CircuitPython $CIRCUITPY_VERSION_OVERRIDE for $MPY_TARGET. See --help for supported versions." >&2
+        exit 2
+        ;;
+    esac
+    MPY_TARGET_CIRCUITPY_VERSION="$CIRCUITPY_VERSION_OVERRIDE"
+    MPY_TARGET_ROOT="$MPY_TARGET_ROOT/$MPY_TARGET_CIRCUITPY_VERSION"
   fi
   MPY_BUILD_ROOT="$MPY_TARGET_ROOT/cpynodus_ii"
   MPY_LIB_ROOT="$MPY_TARGET_ROOT/lib"
@@ -179,9 +179,9 @@ Options:
                       and target libraries. Old module formats are removed
                       after a successful transfer.
   --circuitpython-version VALUE
-                      MPY builds only: select 10.3.1 for either MCU, or its
-                      default (pico2w=9.2.8, xesp32s3=10.2.1).
-                      Uses version-specific 10.3.1 artifacts and libraries.
+                      MPY builds only: select 11.0.1 for Pico 2 W or 10.3.1
+                      for either MCU. Defaults: pico2w=9.2.8, xesp32s3=10.2.1.
+                      Opt-in builds use version-specific artifacts and libraries.
   --dry-run           Show what would be copied, do not write anything.
   --force             Skip CIRCUITPY path safety guard.
   --delete            Prune obsolete package modules and board TOML templates.

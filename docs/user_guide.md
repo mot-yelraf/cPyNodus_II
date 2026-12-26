@@ -6,8 +6,9 @@ interface or publish readings over MQTT for Sensorius, WeeWX, Home Assistant,
 or Universal Weather Node (UWN).
 
 This guide begins with a prepared device that can boot normally or enter AP
-mode. It does not describe installing CircuitPython, building firmware,
-flashing a board, or copying files to the device.
+mode. If you are preparing a new Pico 2 W for cPyNodus II, we recommend
+CircuitPython 11.0.1. Follow the [setup lessons](syllabus-lessons/README.md)
+for installation and deployment.
 
 The current screenshots show a sensor-only CO2 Nodus running firmware
 `v0.26.289.3`. Network addresses, hostnames, credentials, locations, and device
