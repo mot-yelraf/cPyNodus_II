@@ -368,6 +368,7 @@ def _info_page(payload, status):
         ("Interface", sensor["interface"]),
         ("Switch ID", switch["device_id"]),
         ("Switch Channels", switch["channel_count"]),
+        ("Free Heap (bytes)", _free_mem_text()),
     )
     network_rows = rows[:5]
     device_rows = rows[5:]
