@@ -305,8 +305,8 @@ the WeeWX web surfaces, without adding a favicon route or HTTP request.
   before a shortened editable label field
 - `Automations`: NodusWeb-local rules for enabled switch devices
 - `Calibration`: device-appropriate calibration fields
-- `Nodus Info`: current network, firmware, sensor, and switch identity
-  plus the number of times the current boot entered Wi-Fi recovery
+- `Nodus Info`: current network, firmware, sensor, and switch identity,
+  Wi-Fi recovery count for this boot, and free heap in bytes at page render time
 
 Wi-Fi and MQTT passwords use password inputs. The Pico2 W UI does not allocate sensor history and does not expose
 history graphs, min/average/max statistics, stored-data summaries, or data

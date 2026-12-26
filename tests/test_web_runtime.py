@@ -615,7 +615,11 @@ def test_web_status_page_is_small_and_excludes_configuration_editors():
     assert 'rel="icon" href="data:image/svg+xml;base64,PHN2Zy' in html
     assert "grid-template-columns:220px minmax(0,900px)" in html
     assert "th,td{width:50%" in html
-    assert "NodusWeb" in html
+    assert '<div class="brand">Nodus II<small>' in html
+    assert "<footer>Created by<br>Peace Hill Studios</footer></aside>" in html
+    assert "aside{display:flex;flex-flow:column;" in html
+    assert "padding:18px 14px;text-align:center}" in html
+    assert "footer{margin-top:auto;white-space:nowrap}" in html
     assert 'href="/" class="active"' in html
     assert 'id="sample_timestamp"' in html
     assert 'id="sample_1"' in html
@@ -696,7 +700,7 @@ def test_shared_page_wrapper_collects_before_document_allocation(monkeypatch):
     assert "<section class=\"panel\">body</section>" in html
 
 
-def test_web_configuration_surfaces_render_on_separate_routes():
+def test_web_configuration_surfaces_render_on_separate_routes(monkeypatch):
     runtime_config = _runtime_config()
     stack = build_network_stack(
         runtime_config, wifi_radio=_FakeRadio(), connection_manager_module=_FakeConnMgr
@@ -728,6 +732,7 @@ def test_web_configuration_surfaces_render_on_separate_routes():
     automations = controller.server.routes[("/automations-ui", ("GET",))](
         _FakeRequest()
     ).body
+    monkeypatch.setattr(web_config_ui.gc, "mem_free", lambda: 185200, raising=False)
     info = controller.server.routes[("/info", ("GET",))](_FakeRequest()).body
 
     assert "Save &amp; Restart" in setup
@@ -809,6 +814,7 @@ def test_web_configuration_surfaces_render_on_separate_routes():
     assert "WiFi Recovery Count" in info
     assert "Network Info" in info
     assert "Device Info" in info
+    assert "<tr><td>Free Heap (bytes)</td><td>185200</td></tr></table>" in info
     assert 'href="/setup" class="active"' in setup
     assert 'href="/time-setup" class="active"' in time
     assert 'href="/mqtt-setup" class="active"' in mqtt
