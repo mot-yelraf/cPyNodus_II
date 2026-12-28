@@ -4,12 +4,17 @@ The cases model blank and populated filesystems, board probes, backups, and
 deterministic persistence of generated settings.
 """
 
+import builtins
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
+import pytest
+
+from cpynodus_ii.core import settings
 from cpynodus_ii.core.obfuscation import encode_password
-from cpynodus_ii.core.settings import Settings
+from cpynodus_ii.core.settings import FactoryBootstrapError, Settings
 
 
 class _ProbePin:
@@ -308,6 +313,169 @@ def test_factory_bootstrap_preserves_existing_legacy_and_custom_ap_ssids():
         assert settings_doc["Network"]["AP_SSID"] == ap_ssid
 
 
+def _bootstrap_aqi(tmp_path):
+    return Settings.bootstrap_factory_defaults(
+        tmp_path,
+        detect_fn=lambda: (
+            "aqi",
+            {"i2c": {"bus": 0, "scl": "GP1", "sda": "GP0", "addr": 0x77}},
+        ),
+        board_module=SimpleNamespace(GP5="GP5", GP10="GP10"),
+        digitalio_module=SimpleNamespace(
+            DigitalInOut=_ProbePin,
+            Direction=SimpleNamespace(INPUT="input"),
+            Pull=SimpleNamespace(UP="up"),
+        ),
+    )
+
+
+@pytest.mark.parametrize("initial", ["", '[Network]\nHOSTNAME = "aqi-7vqzve"\n'])
+def test_factory_bootstrap_repairs_empty_and_hostname_only_settings(tmp_path, initial):
+    _copy_defs(tmp_path)
+    live = tmp_path / "settings.toml"
+    live.write_text(initial)
+    config = _bootstrap_aqi(tmp_path)
+
+    document = Settings._read_toml_file(live)
+    template = Settings._read_toml_file(_settings_def_path(tmp_path))
+    assert document.keys() == template.keys()
+    for section in template:
+        assert document[section].keys() == template[section].keys()
+    serial = config.sensor.serial_number
+    assert config.network.hostname == "aqi-{}".format(serial)
+    assert config.network.ap_ssid == "Nodus-{}".format(serial)
+    if initial:
+        assert serial == "7vqzve"
+
+
+def test_factory_bootstrap_restores_complete_backup_before_using_defaults(tmp_path):
+    _copy_defs(tmp_path)
+    live = tmp_path / "settings.toml"
+    live.write_text('[Network]\nHOSTNAME = "aqi-7vqzve"\n')
+    backup = tmp_path / "settings.toml.bak"
+    original = _settings_def_path(tmp_path).read_text()
+    original = original.replace('SSID = ""', 'SSID = "Saved Wi-Fi"', 1).replace(
+        'HOSTNAME = ""', 'HOSTNAME = "saved-device"'
+    )
+    backup.write_text(original)
+    _settings_def_path(tmp_path).unlink()
+
+    config = _bootstrap_aqi(tmp_path)
+
+    assert config.network.hostname == "saved-device"
+    assert config.network.ssid == "Saved Wi-Fi"
+    assert live.read_text() == original
+    assert backup.read_text() == original
+
+
+@pytest.mark.parametrize("broken", [None, "", '[Network]\nHOSTNAME = ""\n'])
+def test_factory_bootstrap_rejects_missing_or_incomplete_settings_template(
+    tmp_path, broken
+):
+    _copy_defs(tmp_path)
+    template = _settings_def_path(tmp_path)
+    if broken is None:
+        template.unlink()
+    else:
+        template.write_text(broken)
+
+    with pytest.raises(FactoryBootstrapError, match="factory_template_"):
+        _bootstrap_aqi(tmp_path)
+
+    assert not (tmp_path / "settings.toml").exists()
+    assert not (tmp_path / "sensor_i2c.toml").exists()
+
+
+def test_factory_bootstrap_stages_all_hardware_before_install(tmp_path):
+    _copy_defs(tmp_path)
+    template = tmp_path / "boards" / "pico2w" / "templates" / "switch.toml.def"
+    template.write_text('[Switch]\nTYPE = "nodus"\n')
+
+    with pytest.raises(FactoryBootstrapError, match="factory_template_incomplete"):
+        _bootstrap_aqi(tmp_path)
+
+    assert not (tmp_path / "sensor_i2c.toml").exists()
+    assert not (tmp_path / "switch.toml").exists()
+    assert not Settings.factory_bootstrap_pending(tmp_path)
+    assert Settings._read_toml_file(tmp_path / "settings.toml")["Network"][
+        "AP_SSID"
+    ].startswith("Nodus-")
+
+
+def test_factory_bootstrap_resumes_after_install_interruption(tmp_path, monkeypatch):
+    _copy_defs(tmp_path)
+    rename = os.rename
+
+    def interrupt_switch_install(source, destination):
+        if str(source).endswith("switch.toml.tmp"):
+            raise OSError(5, "interrupted switch install")
+        rename(source, destination)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "rename", interrupt_switch_install)
+        with pytest.raises(OSError, match="interrupted switch install"):
+            _bootstrap_aqi(tmp_path)
+
+    sensor = tmp_path / "sensor_i2c.toml"
+    installed_sensor = sensor.read_bytes()
+    assert Settings.factory_bootstrap_pending(tmp_path)
+    assert not (tmp_path / "switch.toml").exists()
+
+    def unexpected_probe():
+        pytest.fail("a recorded install should resume from staged hardware")
+
+    staged_switch = tmp_path / "switch.toml.tmp"
+    complete_switch = staged_switch.read_bytes()
+    staged_switch.write_bytes(complete_switch[:-1])
+    with pytest.raises(FactoryBootstrapError, match="factory_staged_file_incomplete"):
+        Settings.bootstrap_factory_defaults(tmp_path, detect_fn=unexpected_probe)
+    assert Settings.factory_bootstrap_pending(tmp_path)
+    assert not (tmp_path / "switch.toml").exists()
+    staged_switch.write_bytes(complete_switch)
+
+    config = Settings.bootstrap_factory_defaults(tmp_path, detect_fn=unexpected_probe)
+
+    assert sensor.read_bytes() == installed_sensor
+    switch = Settings._read_toml_file(tmp_path / "switch.toml")["Switch"]
+    assert switch["SWITCH_1_CHANNEL_ID"] == "S1-{}".format(config.sensor.serial_number)
+    assert switch["SWITCH_2_CHANNEL_ID"] == "S2-{}".format(config.sensor.serial_number)
+    assert config.network.hostname == config.sensor.sensor_id
+    assert not Settings.factory_bootstrap_pending(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["short", "bad_readback"])
+def test_factory_bootstrap_preserves_live_settings_on_failed_verification(
+    tmp_path, monkeypatch, mode
+):
+    _copy_defs(tmp_path)
+    original = '[Network]\nHOSTNAME = "aqi-7vqzve"\n'
+    live = tmp_path / "settings.toml"
+    live.write_text(original)
+
+    class FaultyWriter:
+        def __enter__(self):
+            self.handle = builtins.open(str(live) + ".tmp", "wb")
+            return self
+
+        def __exit__(self, *args):
+            self.handle.close()
+
+        def write(self, content):
+            if mode == "short":
+                return self.handle.write(content[:-1])
+            return self.handle.write(b"!" + content[1:])
+
+    def open_with_fault(path, mode_text, **kwargs):
+        if str(path) == str(live) + ".tmp" and mode_text == "wb":
+            return FaultyWriter()
+        return builtins.open(path, mode_text, **kwargs)
+
+    monkeypatch.setattr(settings, "open", open_with_fault, raising=False)
+    with pytest.raises(FactoryBootstrapError, match="factory_(short_write|readback)"):
+        _bootstrap_aqi(tmp_path)
+    assert live.read_text() == original
+
+
 def test_later_hardware_detection_reuses_canonical_existing_ap_suffix():
     with TemporaryDirectory() as tmpdir:
         tmpdir_path = Path(tmpdir)
@@ -365,10 +533,9 @@ def test_factory_bootstrap_prefers_detected_board_template_over_legacy_root_def(
             encoding="utf-8",
         )
 
-        created = Settings._ensure_file_from_def(
+        sensor_doc = Settings._read_factory_template(
             tmpdir_path,
             Settings.SENSOR_I2C_DEF_FILE,
-            Settings.SENSOR_I2C_FILE,
             board_module=SimpleNamespace(
                 board_id="seeed_xiao_esp32_s3_sense",
                 SDA="SDA",
@@ -376,9 +543,6 @@ def test_factory_bootstrap_prefers_detected_board_template_over_legacy_root_def(
                 D0="D0",
             ),
         )
-        sensor_doc = Settings._read_toml_file(tmpdir_path / "sensor_i2c.toml")
-
-    assert created is True
     assert sensor_doc["I2Cbus"]["I2C_SCL"] == "SCL"
     assert sensor_doc["I2Cbus"]["I2C_SDA"] == "SDA"
 

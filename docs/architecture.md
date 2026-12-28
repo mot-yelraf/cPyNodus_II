@@ -105,6 +105,10 @@ The architecture is split into three layers:
 
 Before factory bootstrap interprets missing configuration as a new device,
 writable startup restores retained TOML backups from interrupted rotations.
+Factory bootstrap verifies template fields and staged output. It records
+staged sensor and switch files before installing either one so a later
+writable boot can finish both. A factory configuration error stops startup
+before the network stack is created.
 Writers close their handles before a flat commit helper synchronizes, rotates,
 and installs files. No new asynchronous writer, callback layer, or recursive
 persistence path is introduced. See [configuration recovery](./configuration.md#filesystem-write-recovery).

@@ -89,17 +89,23 @@ first-boot templates. `settings.toml.def` is shared under `boards/`; sensor and
 switch templates live under `boards/<target>/templates/`, currently `pico2w`
 and `xesp32s3`. Nodus prefers the detected board's templates, then the shared
 `boards/` template, then any legacy root template left from older deployments.
-It creates `settings.toml` and then creates only the live sensor and switch TOML
-files needed for the detected hardware.
+It installs `settings.toml` with its AP name already set, then stages the TOML
+files needed for the detected hardware. Bootstrap checks the required template
+fields and reads each staged file back before installation. If bootstrap
+cannot finish, the device logs `factory_bootstrap status=failed` and stops
+before starting Wi-Fi. When installation has begun, the next writable boot
+uses `_factory_toml.pending` and the staged files to finish it.
 
 The shared `settings.toml.def` leaves `Network.AP_SSID` blank. When Nodus
 creates `settings.toml` for the first time, factory bootstrap persists
 `AP_SSID = "Nodus-<sn>"`. The six-character `<sn>` suffix is shared with the
 sensor serial and ID, switch device and channel IDs, and generated hostname.
 If hardware is first detected on a later boot, bootstrap reuses a canonical
-six-character suffix already stored in `AP_SSID`. A pre-existing
-`settings.toml` is never migrated: legacy `Nodus_Setup`, custom, and blank AP
-names remain unchanged.
+six-character suffix already stored in `AP_SSID`. Existing configured
+`settings.toml` files retain legacy `Nodus_Setup`, custom, and blank AP names.
+If the file contains only `[Network].HOSTNAME`, bootstrap restores a complete
+backup when available. Otherwise it rebuilds settings from the template,
+preserving the hostname and reusing its six-character suffix when present.
 
 ## Filesystem write recovery
 
@@ -114,10 +120,12 @@ On writable startup, missing or empty live TOML files are restored from a
 parseable nonempty `.bak` before factory bootstrap and sensor/switch detection.
 Read-only settings loading can read the retained version without modifying disk.
 A storage error inspecting the live file stops recovery and preserves both
-copies. Only a missing or empty live file qualifies for backup restoration.
-Nonempty live TOML files remain authoritative; recovery does not replace them
-automatically. Backup checks use the existing limited TOML parser. To deliberately remove a configuration,
-remove its `.bak` and `.tmp` as well, including for the `switch.toml` gate.
+copies. Backup restoration applies to missing or empty files and the
+hostname-only settings case described above. Backup checks use the existing
+limited TOML parser. To deliberately remove a configuration, remove its
+`.bak` and `.tmp` as well, including for the `switch.toml` gate. If abandoning
+an interrupted factory install, remove `_factory_toml.pending` and its
+`.tmp` alongside the associated configuration files.
 
 Onboarding JSON and local automation files use temporary/backup replacement.
 Their readers can use `.bak` when the live file is missing or empty. Clearing
