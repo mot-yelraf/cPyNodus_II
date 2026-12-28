@@ -36,7 +36,7 @@ from cpynodus_ii.core.recovery_log import (
     mqtt_failure_detail,
     mqtt_phase_detail,
 )
-from cpynodus_ii.core.settings import Settings
+from cpynodus_ii.core.settings import FactoryBootstrapError, Settings
 from cpynodus_ii.ota.state import (
     FwUpdateState,
     load_ota_state,
@@ -3394,7 +3394,12 @@ def _load_settings_for_startup(settings_root):
     if fs_writable is not False:
         if Settings.apply_factory_profile_reset_if_requested(settings_root):
             return None, fs_writable, True
-        Settings.bootstrap_factory_defaults(settings_root)
+        try:
+            Settings.bootstrap_factory_defaults(settings_root)
+        except OSError as exc:
+            raise FactoryBootstrapError("factory_storage_error:{}".format(exc)) from exc
+    elif Settings.factory_bootstrap_pending(settings_root):
+        raise FactoryBootstrapError("factory_install_requires_writable_filesystem")
     settings = Settings.from_working_directory()
     return settings, fs_writable, False
 
@@ -3477,9 +3482,19 @@ async def main(*, startup_plan_override=None, ota_first_boot_armed=False):
     """Run the current scaffold runtime."""
     start_monotonic = time.monotonic()
     settings_root = "."
-    settings, fs_writable, profile_reset_requested = _load_settings_for_startup(
-        settings_root
-    )
+    try:
+        settings, fs_writable, profile_reset_requested = _load_settings_for_startup(
+            settings_root
+        )
+    except FactoryBootstrapError as exc:
+        _print_log(
+            "factory_bootstrap",
+            "status=failed reason={}".format(exc),
+            start_monotonic=start_monotonic,
+        )
+        if ota_first_boot_armed:
+            raise
+        return
     if profile_reset_requested:
         _print_log(
             "factory_reset",

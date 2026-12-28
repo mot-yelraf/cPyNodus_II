@@ -4,6 +4,7 @@ The cases exercise host-side startup orchestration so profile resolution,
 network fallback, and service selection remain deterministic.
 """
 
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -2004,6 +2005,49 @@ def test_load_settings_for_startup_skips_write_paths_on_rofs(monkeypatch):
     assert fs_writable is False
     assert profile_reset_requested is False
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("writable", "failure"),
+    [
+        (True, "factory_template_missing:settings.toml.def"),
+        (False, "factory_install_requires_writable_filesystem"),
+    ],
+)
+def test_factory_bootstrap_failure_stops_before_network(
+    tmp_path, monkeypatch, capsys, writable, failure
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        app_module.Settings, "filesystem_writable", lambda root: writable
+    )
+    if not writable:
+        (tmp_path / app_module.Settings.FACTORY_PENDING_FILE).write_text(
+            "switch.toml 123\nend\n"
+        )
+
+    def unexpected_network(*args, **kwargs):
+        pytest.fail("network startup ran with unfinished factory configuration")
+
+    monkeypatch.setattr(app_module, "build_network_stack", unexpected_network)
+    asyncio.run(app_module.main())
+
+    output = capsys.readouterr().out
+    assert "factory_bootstrap" in output
+    assert "status=failed reason={}".format(failure) in output
+    assert not (tmp_path / "settings.toml").exists()
+
+
+def test_factory_bootstrap_failure_propagates_during_ota_first_boot(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(app_module.Settings, "filesystem_writable", lambda root: True)
+
+    with pytest.raises(
+        app_module.FactoryBootstrapError, match="factory_template_missing"
+    ):
+        asyncio.run(app_module.main(ota_first_boot_armed=True))
 
 
 def test_startup_ota_state_loads_from_private_state_file(tmp_path):

@@ -139,6 +139,23 @@ _LEGACY_DISPLAY_METRICS = {
     "Soil Temp_F": "Soil Temperature",
 }
 
+# Minimum scalar field counts in each hardware template section. Keep these
+# aligned with the board templates when removing or moving default fields.
+_FACTORY_HARDWARE_SECTIONS = {
+    "sensor_i2c.toml.def": (
+        ("Sensor", 5), ("Calibration", 2), ("Calibration.System", 8),
+        ("Calibration.Device", 10), ("I2Cbus", 4), ("I2Cbus.Plant", 4),
+        ("Display", 6), ("Display.Style", 6),
+    ),
+    "sensor_soil.toml.def": (
+        ("Sensor", 5), ("Calibration", 2), ("Calibration.Device", 4),
+        ("SoilDeficit", 2), ("SoilStress", 6), ("NPK", 4),
+        ("Display", 6), ("Display.Style", 6), ("Modbus", 6), ("Modbus.CH1", 6),
+        ("Modbus.CH2", 6), ("SoilSensorRegisters", 7), ("SoilSensorScales", 7),
+    ),
+    "switch.toml.def": (("Switch", 17),),
+}
+
 
 def _canonical_display_metric(value):
     """Return the metric-only name for a configured display metric."""
@@ -213,6 +230,10 @@ def _use_pico_factory_defaults(board_module=None):
     return not has_xiao_pin_shape
 
 
+class FactoryBootstrapError(ValueError):
+    """Report a factory configuration failure before network startup."""
+
+
 class Settings:
     """Provide a narrow host-testable view of runtime configuration."""
 
@@ -226,6 +247,7 @@ class Settings:
     SENSOR_I2C_DEF_FILE = "sensor_i2c.toml.def"
     SENSOR_SOIL_DEF_FILE = "sensor_soil.toml.def"
     SWITCH_DEF_FILE = "switch.toml.def"
+    FACTORY_PENDING_FILE = "_factory_toml.pending"
 
     def __init__(
         self,
@@ -326,6 +348,8 @@ class Settings:
         ):
             return False
         document = cls._read_toml_file(path)
+        if not document or cls._is_hostname_only(document):
+            return False
         profile_doc = document.setdefault("Profile", {})
         profile_doc["ACTIVE_PROFILE"] = "nodusweb"
         cls._write_toml_file(path, document)
@@ -374,59 +398,161 @@ class Settings:
             backup_path = "{}.bak".format(path)
             if _path_size(path) <= 0 and _path_size(backup_path) > 0:
                 if not toml_compat.load_file(backup_path):
-                    raise ValueError("toml_backup_empty")
+                    raise FactoryBootstrapError("toml_backup_empty:{}".format(name))
                 if _path_exists(path):
                     os.remove(path)
                 os.rename(backup_path, path)
                 sync = getattr(os, "sync", None)
                 if sync is not None:
                     sync()
-        settings_created = cls._ensure_file_from_def(
-            root_path,
-            cls.SETTINGS_DEF_FILE,
-            cls.SETTINGS_FILE,
-            board_module=board_module,
-        )
-        if settings_created:
-            cls._ensure_seeded_ids_and_hostname(
+        cls._materialize_factory_settings(root_path, board_module=board_module)
+        pending_path = _join_path(root_path, cls.FACTORY_PENDING_FILE)
+        if not _path_exists(pending_path):
+            cls._stage_factory_hardware(
                 root_path,
-                seed_ap_ssid=True,
+                pending_path,
+                detect_fn,
+                board_module,
+                busio_module,
+                digitalio_module,
             )
+        if _path_exists(pending_path):
+            cls._install_factory_hardware(root_path, pending_path)
+        cls._ensure_seeded_ids_and_hostname(root_path)
+        if _path_exists(pending_path):
+            os.remove(pending_path)
+            sync = getattr(os, "sync", None)
+            if sync is not None:
+                sync()
+        return cls.from_directory(root_path).runtime_config()
 
-        is_first_bootstrap = not any(
-            _path_exists(_join_path(root_path, path))
-            for path in (cls.SENSOR_I2C_FILE, cls.SENSOR_SOIL_FILE, cls.SWITCH_FILE)
+    @staticmethod
+    def _is_hostname_only(document):
+        network = document.get("Network")
+        return (
+            len(document) == 1
+            and isinstance(network, dict)
+            and tuple(network) == ("HOSTNAME",)
         )
 
-        if is_first_bootstrap:
-            detected_device, interfaces = cls._detect_factory_sensor(
-                detect_fn=detect_fn,
-                board_module=board_module,
-                busio_module=busio_module,
+    @classmethod
+    def _materialize_factory_settings(cls, root, *, board_module):
+        path = _join_path(root, cls.SETTINGS_FILE)
+        document = cls._read_toml_file(path)
+        if document and not cls._is_hostname_only(document):
+            return
+        backup = path + ".bak"
+        if _path_size(backup) > 0 and cls._complete_factory_settings(
+            toml_compat.load_file(backup)
+        ):
+            # Keep the complete backup available if power fails during restore.
+            with open(backup, "rb") as handle:
+                original = handle.read()
+            cls._stage_factory_file(path, original)
+            if _path_exists(path):
+                os.remove(path)
+        else:
+            hostname = document.get("Network", {}).get("HOSTNAME", "")
+            defaults = cls._read_factory_template(
+                root, cls.SETTINGS_DEF_FILE, board_module=board_module
             )
-            if detected_device == "soil":
-                cls._bootstrap_soil_sensor(
-                    root_path, interfaces, board_module=board_module
+            prefix, _, tail = str(hostname).rpartition("-")
+            suffix = cls._serial_suffix_from_ap_ssid("Nodus-" + tail) if prefix else ""
+            if not suffix:
+                suffix = (
+                    cls._configured_factory_serial(root) or cls.make_serial_number()
                 )
-            elif detected_device:
-                cls._bootstrap_i2c_sensor(
-                    root_path,
-                    detected_device,
-                    interfaces,
-                    board_module=board_module,
-                )
+            defaults["Network"]["HOSTNAME"] = hostname
+            defaults["Network"]["AP_SSID"] = "Nodus-{}".format(suffix)
+            cls._stage_factory_toml(path, defaults)
+        commit_file(path, path + ".tmp", backup)
 
-            active_switches = cls._detect_factory_switch_channels(
-                board_module=board_module,
-                digitalio_module=digitalio_module,
+    @classmethod
+    def _configured_factory_serial(cls, root):
+        for name, section, key in (
+            (cls.SENSOR_SOIL_FILE, "Sensor", "SERIAL_NUM"),
+            (cls.SENSOR_I2C_FILE, "Sensor", "SERIAL_NUM"),
+            (cls.SWITCH_FILE, "Switch", "DEVICE_SERIAL_NUM"),
+        ):
+            document = cls._read_toml_file(_join_path(root, name))
+            serial = str(document.get(section, {}).get(key, "") or "").strip().lower()
+            if serial:
+                return serial
+        return ""
+
+    @classmethod
+    def _stage_factory_hardware(
+        cls, root, pending_path, detect_fn, board_module, busio_module, digitalio_module
+    ):
+        if any(
+            _path_size(_join_path(root, name)) > 0
+            for name in (cls.SENSOR_I2C_FILE, cls.SENSOR_SOIL_FILE, cls.SWITCH_FILE)
+        ):
+            return
+        device, interfaces = cls._detect_factory_sensor(
+            detect_fn=detect_fn, board_module=board_module, busio_module=busio_module
+        )
+        switches = cls._detect_factory_switch_channels(
+            board_module=board_module, digitalio_module=digitalio_module
+        )
+        if not device and not switches:
+            return
+        settings = cls._read_toml_file(_join_path(root, cls.SETTINGS_FILE))
+        network = settings.get("Network", {})
+        serial = cls._serial_suffix_from_ap_ssid(network.get("AP_SSID", ""))
+        serial = serial or cls.make_serial_number()
+        del settings, network
+        entries = []
+        if device == "soil":
+            size = cls._bootstrap_soil_sensor(root, interfaces, serial, board_module)
+            entries.append("{} {}\n".format(cls.SENSOR_SOIL_FILE, size))
+        elif device:
+            size = cls._bootstrap_i2c_sensor(
+                root, device, interfaces, serial, board_module
             )
-            if active_switches:
-                cls._bootstrap_switch(
-                    root_path, active_switches, board_module=board_module
-                )
+            entries.append("{} {}\n".format(cls.SENSOR_I2C_FILE, size))
+        if switches:
+            size = cls._bootstrap_switch(root, switches, serial, board_module)
+            entries.append("{} {}\n".format(cls.SWITCH_FILE, size))
+        # Synchronize every staged TOML before publishing the install record.
+        entries.append("end\n")
+        cls._stage_factory_file(pending_path, "".join(entries).encode("utf-8"))
+        commit_file(pending_path, pending_path + ".tmp", pending_path + ".bak")
 
-        cls._ensure_seeded_ids_and_hostname(root_path)
-        return cls.from_directory(root_path).runtime_config()
+    @classmethod
+    def _install_factory_hardware(cls, root, pending_path):
+        with open(pending_path, "r", encoding="utf-8") as handle:
+            entries = handle.read(128).splitlines()
+        if len(entries) not in (2, 3) or entries[-1] != "end":
+            raise FactoryBootstrapError("factory_pending_invalid")
+        installs = []
+        seen = set()
+        for entry in entries[:-1]:
+            fields = entry.split()
+            if len(fields) != 2:
+                raise FactoryBootstrapError("factory_pending_invalid")
+            name, size_text = fields
+            if name not in (
+                cls.SENSOR_I2C_FILE, cls.SENSOR_SOIL_FILE, cls.SWITCH_FILE
+            ) or name in seen or not size_text.isdigit() or int(size_text) <= 0:
+                raise FactoryBootstrapError("factory_pending_invalid")
+            seen.add(name)
+            path = _join_path(root, name)
+            size = int(size_text)
+            tmp = path + ".tmp"
+            if _path_size(tmp) == size:
+                installs.append((path, tmp))
+            elif _path_exists(tmp) or _path_size(path) != size:
+                raise FactoryBootstrapError(
+                    "factory_staged_file_incomplete:{}".format(path)
+                )
+        for path, tmp in installs:
+            commit_file(path, tmp, path + ".bak")
+
+    @classmethod
+    def factory_bootstrap_pending(cls, root):
+        """Return whether factory hardware installation still needs writes."""
+        return _path_exists(_join_path(root, cls.FACTORY_PENDING_FILE))
 
     @classmethod
     def clear_onboarding_state(cls, root="."):
@@ -438,35 +564,69 @@ class Settings:
             return False
 
     @classmethod
-    def _ensure_file_from_def(cls, root, def_name, live_name, *, board_module=None):
-        live_path = _join_path(root, live_name)
-        if _path_exists(live_path):
-            return False
+    def _read_factory_template(cls, root, def_name, *, board_module):
         for def_path in cls._template_path_candidates(
             root, def_name, board_module=board_module
         ):
             if not _path_exists(def_path):
                 continue
-            cls._write_toml_file(live_path, cls._read_toml_file(def_path))
-            return True
-        return False
+            document = toml_compat.load_file(def_path)
+            if def_name == cls.SETTINGS_DEF_FILE:
+                complete = cls._complete_factory_settings(document)
+            else:
+                complete = True
+                for section, count in _FACTORY_HARDWARE_SECTIONS[def_name]:
+                    table = document
+                    for key in section.split("."):
+                        table = table.get(key, {}) if isinstance(table, dict) else {}
+                    if not isinstance(table, dict) or sum(
+                        not isinstance(value, dict) for value in table.values()
+                    ) < count:
+                        complete = False
+                        break
+            if not complete:
+                raise FactoryBootstrapError(
+                    "factory_template_incomplete:{}".format(def_path)
+                )
+            return document
+        raise FactoryBootstrapError("factory_template_missing:{}".format(def_name))
+
+    @staticmethod
+    def _complete_factory_settings(document):
+        for section, keys in (
+            (
+                "Network",
+                "SSID PASSWORD AP_SSID AP_PASSWORD AP_CHANNEL HOSTNAME HTTPPORT",
+            ),
+            ("Profile", "ACTIVE_PROFILE"),
+            ("MQTT", "BROKER BROKER_IP PORT USE_TLS BASE_TOPIC USERNAME PASSWORD"),
+            (
+                "HomeAssistant",
+                "DISCOVERY_PREFIX PUBLISH_DISCOVERY_RETAIN PUBLISH_STATE_RETAIN "
+                "PUBLISH_LEGACY_SENSOR_TOPIC",
+            ),
+            ("Time", "TZ TZ_OFFSET TZ_NAME NTP_SERVER NTP_SERVER_IP"),
+        ):
+            table = document.get(section)
+            if not isinstance(table, dict) or any(
+                key not in table or isinstance(table[key], dict) for key in keys.split()
+            ):
+                return False
+        return True
 
     @classmethod
-    def _bootstrap_i2c_sensor(cls, root, device, interfaces, *, board_module=None):
-        cls._ensure_file_from_def(
-            root,
-            cls.SENSOR_I2C_DEF_FILE,
-            cls.SENSOR_I2C_FILE,
-            board_module=board_module,
+    def _bootstrap_i2c_sensor(cls, root, device, interfaces, serial, board_module):
+        document = cls._read_factory_template(
+            root, cls.SENSOR_I2C_DEF_FILE, board_module=board_module
         )
         path = _join_path(root, cls.SENSOR_I2C_FILE)
-        document = cls._read_toml_file(path)
         sensor_doc = document.setdefault("Sensor", {})
         i2c_doc = document.setdefault("I2Cbus", {})
         plant_i2c_doc = i2c_doc.setdefault("Plant", {})
         display_doc = document.setdefault("Display", {})
 
         sensor_doc["DEVICE"] = str(device or "").strip().lower()
+        cls._seed_factory_sensor(sensor_doc, serial)
         if str(device or "").strip().lower() in {"apvpd", "apvpd_aht"}:
             cls._apply_i2c_bootstrap(
                 i2c_doc,
@@ -490,7 +650,14 @@ class Settings:
             if not str(display_doc.get(key, "") or "").strip():
                 display_doc[key] = metric
 
-        cls._write_toml_file(path, document)
+        return cls._stage_factory_toml(path, document)
+
+    @staticmethod
+    def _seed_factory_sensor(sensor, serial):
+        if not sensor.get("SERIAL_NUM"):
+            sensor["SERIAL_NUM"] = serial
+        if not sensor.get("SENSOR_ID"):
+            sensor["SENSOR_ID"] = "{}-{}".format(sensor["DEVICE"], sensor["SERIAL_NUM"])
 
     @staticmethod
     def _apply_i2c_bootstrap(target_doc, i2c):
@@ -507,19 +674,16 @@ class Settings:
             target_doc["I2C_ADDR"] = int(i2c.get("addr", 0))
 
     @classmethod
-    def _bootstrap_soil_sensor(cls, root, interfaces, *, board_module=None):
-        cls._ensure_file_from_def(
-            root,
-            cls.SENSOR_SOIL_DEF_FILE,
-            cls.SENSOR_SOIL_FILE,
-            board_module=board_module,
+    def _bootstrap_soil_sensor(cls, root, interfaces, serial, board_module):
+        document = cls._read_factory_template(
+            root, cls.SENSOR_SOIL_DEF_FILE, board_module=board_module
         )
         path = _join_path(root, cls.SENSOR_SOIL_FILE)
-        document = cls._read_toml_file(path)
         sensor_doc = document.setdefault("Sensor", {})
         modbus_doc = document.setdefault("Modbus", {})
 
         sensor_doc["DEVICE"] = "soil"
+        cls._seed_factory_sensor(sensor_doc, serial)
         uart = interfaces.get("uart", {}) if isinstance(interfaces, dict) else {}
         modbus = interfaces.get("modbus", {}) if isinstance(interfaces, dict) else {}
         if uart.get("tx"):
@@ -564,19 +728,20 @@ class Settings:
                     channel.get("soil_variant", "canonical")
                 )
 
-        cls._write_toml_file(path, document)
+        return cls._stage_factory_toml(path, document)
 
     @classmethod
-    def _bootstrap_switch(cls, root, active_channels, *, board_module=None):
-        cls._ensure_file_from_def(
-            root,
-            cls.SWITCH_DEF_FILE,
-            cls.SWITCH_FILE,
-            board_module=board_module,
+    def _bootstrap_switch(cls, root, active_channels, serial, board_module):
+        document = cls._read_factory_template(
+            root, cls.SWITCH_DEF_FILE, board_module=board_module
         )
         path = _join_path(root, cls.SWITCH_FILE)
-        document = cls._read_toml_file(path)
         switch_doc = document.setdefault("Switch", {})
+        if not switch_doc.get("DEVICE_SERIAL_NUM"):
+            switch_doc["DEVICE_SERIAL_NUM"] = serial
+        serial = switch_doc["DEVICE_SERIAL_NUM"]
+        if not switch_doc.get("SWITCH_DEVICE_ID"):
+            switch_doc["SWITCH_DEVICE_ID"] = "switch-{}".format(serial)
 
         inactive_keys = []
         for index in (1, 2):
@@ -586,6 +751,7 @@ class Settings:
                     "enable", ""
                 )
                 switch_doc["SWITCH_{}_PIN".format(index)] = spec.get("control", "")
+                cls._seed_switch_channel_id(switch_doc, index, serial)
                 if not str(
                     switch_doc.get("SWITCH_{}_LABEL".format(index), "") or ""
                 ).strip():
@@ -604,10 +770,10 @@ class Settings:
         for key in inactive_keys:
             switch_doc.pop(key, None)
 
-        cls._write_toml_file(path, document)
+        return cls._stage_factory_toml(path, document)
 
     @classmethod
-    def _ensure_seeded_ids_and_hostname(cls, root, *, seed_ap_ssid=False):
+    def _ensure_seeded_ids_and_hostname(cls, root):
         settings_path = _join_path(root, cls.SETTINGS_FILE)
         settings_doc = cls._read_toml_file(settings_path)
         network_doc = settings_doc.setdefault("Network", {})
@@ -652,48 +818,86 @@ class Settings:
         )
 
         shared_suffix = sensor_serial or switch_serial or ap_suffix
-        if not shared_suffix and (sensor_device or has_switch or seed_ap_ssid):
+        if not shared_suffix and (sensor_device or has_switch):
             shared_suffix = cls.make_serial_number()
-        if seed_ap_ssid:
-            network_doc["AP_SSID"] = "Nodus-{}".format(shared_suffix)
 
-        if sensor_device:
-            if not sensor_serial:
-                sensor_serial = shared_suffix
-                sensor_section["SERIAL_NUM"] = sensor_serial
-            if not sensor_id:
-                sensor_id = "{}-{}".format(sensor_device, sensor_serial)
-                sensor_section["SENSOR_ID"] = sensor_id
-            if sensor_path:
-                cls._write_toml_file(sensor_path, sensor_doc)
+        if sensor_device and (not sensor_serial or not sensor_id):
+            sensor_serial = sensor_serial or shared_suffix
+            sensor_id = sensor_id or "{}-{}".format(sensor_device, sensor_serial)
+            sensor_section["SERIAL_NUM"] = sensor_serial
+            sensor_section["SENSOR_ID"] = sensor_id
+            cls._write_seeded_toml(sensor_path, sensor_doc)
 
         if has_switch:
+            changed = False
             if not switch_serial:
                 switch_serial = sensor_serial or shared_suffix
                 switch_section["DEVICE_SERIAL_NUM"] = switch_serial
+                changed = True
             if not str(switch_section.get("SWITCH_DEVICE_ID", "") or "").strip():
                 switch_section["SWITCH_DEVICE_ID"] = "switch-{}".format(switch_serial)
+                changed = True
             for index in (1, 2):
                 en_key = "SWITCH_{}_ENABLE_PIN".format(index)
                 if not str(switch_section.get(en_key, "") or "").strip():
                     continue
-                id_key = "SWITCH_{}_CHANNEL_ID".format(index)
-                existing = str(switch_section.get(id_key, "") or "").strip()
-                prefix = "S{}-".format(index)
-                if (not existing) or existing == prefix:
-                    switch_section[id_key] = "{}{}".format(prefix, switch_serial)
-            cls._write_toml_file(switch_path, switch_doc)
+                if cls._seed_switch_channel_id(switch_section, index, switch_serial):
+                    changed = True
+            if changed:
+                cls._write_seeded_toml(switch_path, switch_doc)
 
         if not str(network_doc.get("HOSTNAME", "") or "").strip():
+            hostname = ""
             if sensor_id:
-                network_doc["HOSTNAME"] = sensor_id
+                hostname = sensor_id
             elif has_switch:
-                network_doc["HOSTNAME"] = (
+                hostname = (
                     str(switch_section.get("SWITCH_DEVICE_ID", "") or "")
                     .strip()
                     .lower()
                 )
-        cls._write_toml_file(settings_path, settings_doc)
+            if hostname:
+                network_doc["HOSTNAME"] = hostname
+                cls._write_seeded_toml(settings_path, settings_doc)
+
+    @staticmethod
+    def _seed_switch_channel_id(switch, index, serial):
+        key = "SWITCH_{}_CHANNEL_ID".format(index)
+        existing = str(switch.get(key, "") or "").strip()
+        prefix = "S{}-".format(index)
+        if existing and existing != prefix:
+            return False
+        switch[key] = prefix + serial
+        return True
+
+    @classmethod
+    def _write_seeded_toml(cls, path, document):
+        cls._stage_factory_toml(path, document)
+        commit_file(path, path + ".tmp", path + ".bak")
+
+    @classmethod
+    def _stage_factory_toml(cls, path, document):
+        if path.rsplit("/", 1)[-1] == cls.SETTINGS_FILE:
+            document = cls._document_for_write(path, document)
+        content = cls._dump_toml_for_path(path, document).encode("utf-8")
+        return cls._stage_factory_file(path, content)
+
+    @staticmethod
+    def _stage_factory_file(path, content):
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as handle:
+            written = handle.write(content)
+        size = len(content)
+        if written != size or _path_size(tmp) != size:
+            raise FactoryBootstrapError("factory_short_write:{}".format(path))
+        with open(tmp, "rb") as handle:
+            for offset in range(0, size, 256):
+                chunk = content[offset : offset + 256]
+                if handle.read(len(chunk)) != chunk:
+                    raise FactoryBootstrapError(
+                        "factory_readback_failed:{}".format(path)
+                    )
+        return size
 
     @classmethod
     def _detect_factory_sensor(

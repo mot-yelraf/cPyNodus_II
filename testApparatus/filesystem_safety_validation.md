@@ -24,6 +24,14 @@ power cuts can damage the filesystem under test.
    credentials, sensor selection, and switch configuration return before factory
    detection. In ROFS, confirm retained settings can load without filesystem writes.
    Remove all three forms (live, `.bak`, `.tmp`) for deliberate config deletion.
+   On a fresh image with a detected sensor and two grounded switch enables,
+   confirm all detected TOMLs are populated and that the broadcast
+   `Nodus-<sn>` matches the file and the device IDs. Repeat with hostname-only
+   settings and with a missing required template. The hostname-only case must
+   recover with its original suffix, and the missing-template case must log a
+   factory error before starting the radio. Interrupt a factory install after
+   the first hardware file appears, then verify the next RWFS boot completes
+   the second file with the same suffix and clears `_factory_toml.pending`.
 4. Repeat interrupted writes at different times during scalar config and
    onboarding updates. After each cut, inspect the entire volume and compare
    firmware hashes. Accept a complete old or new config; reject defaults replacing
