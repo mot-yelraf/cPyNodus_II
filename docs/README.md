@@ -224,10 +224,11 @@ Notes:
   for the selected release; the full compiler banner remains in `BUILD_INFO`.
 - Target MPY deploys copy the matching compiled artifact for each source
   module and the selected build's staged libraries, including library data.
-  After all requested transfers succeed, deploy removes each package module's
-  old format (`.py` or `.mpy`). A failed copy leaves the old format available
-  and a successful retry finishes the cleanup. Drive writes are in place, so
-  an interrupted deployment can still contain a mix of firmware versions.
+  After all requested transfers succeed, deploy removes each application
+  module's old format and any library `.py` file that shadows a staged
+  `.mpy` at the same path and is absent from the staged bundle. A failed
+  copy leaves those files available for a retry. Drive writes are in place,
+  so an interrupted deployment can still contain a mix of firmware versions.
 - MPY deploy can be used on a factory CircuitPython board with no existing Nodus
   firmware. It installs the compiled Nodus package plus the root startup files,
   `boards/` TOML templates, and library dependencies needed for first boot.

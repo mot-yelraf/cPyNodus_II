@@ -176,8 +176,8 @@ Options:
                       templates. Full adds the license and repository lib/ to
                       source firmware. Runtime copies source firmware only.
                       MPY modes build if needed and copy the compiled modules
-                      and target libraries. Old module formats are removed
-                      after a successful transfer.
+                      and target libraries. After transfer, remove old app
+                      module formats and library .py files shadowing staged MPYs.
   --circuitpython-version VALUE
                       MPY builds only: select 11.0.1 for Pico 2 W or 10.3.1
                       for either MCU. Defaults: pico2w=9.2.8, xesp32s3=10.2.1.
@@ -326,11 +326,14 @@ require_circuitpy_path() {
 
 RSYNC_ARGS=(-av --human-readable)
 # The library tree may include driver data alongside Python and MPY modules.
+LIB_EXCLUDED_DIRS=(__pycache__ tests docs specs scripts build)
 LIB_EXCLUDES=(
-  --exclude='.*' --exclude='__pycache__/' --exclude='*.py[co]'
-  --exclude='tests/' --exclude='docs/' --exclude='specs/' --exclude='scripts/'
-  --exclude='build/' --exclude='*.md' --exclude='*.txt' --exclude='pyproject.toml'
+  --exclude='.*' --exclude='*.py[co]' --exclude='*.md' --exclude='*.txt'
+  --exclude='pyproject.toml'
 )
+for lib_dir in "${LIB_EXCLUDED_DIRS[@]}"; do
+  LIB_EXCLUDES+=("--exclude=$lib_dir/")
+done
 
 if [[ $DRY_RUN -eq 1 ]]; then
   RSYNC_ARGS+=(--dry-run --itemize-changes)
@@ -652,6 +655,22 @@ build_file_lists() (
   fi
 )
 
+list_mpy_library_shadows() (
+  cd "$MPY_TARGET_ROOT"
+  local path name
+  local excluded=(-name '.*' -o)
+  for name in "${LIB_EXCLUDED_DIRS[@]}"; do
+    excluded+=(-name "$name" -o)
+  done
+  find lib -type d \( "${excluded[@]}" -false \) -prune -o \
+    -type f -name '*.mpy' ! -name '.*' -print0 > "$PLAN_DIR/library_mpys"
+  while IFS= read -r -d '' path; do
+    # Some bundles intentionally include source files alongside their MPYs.
+    path="${path%.mpy}.py"
+    if [[ ! -e "$path" ]]; then printf '%s\0' "$path"; fi
+  done < "$PLAN_DIR/library_mpys"
+)
+
 # Run relative to the destination so paths with spaces or shell metacharacters
 # stay data. A preview of a new destination has nothing to clean.
 at_destination() {
@@ -668,7 +687,7 @@ at_destination() {
   fi
 }
 
-clean_package_and_templates() {
+clean_deployed_paths() {
   local path operation=remove
   local list="$PLAN_DIR/shadows"
   if [[ $DELETE_MODE -eq 1 ]]; then
@@ -721,7 +740,10 @@ echo "Deploying to $TARGET ($DEPLOY_MODE, content=$CONTENT)"
 build_file_lists
 if [[ "$CONTENT" == *-mpy ]]; then
   run_mpy_build_if_needed
-  if [[ $MPY_REBUILD_DEFERRED -eq 0 ]]; then validate_mpy_build; fi
+  if [[ $MPY_REBUILD_DEFERRED -eq 0 ]]; then
+    validate_mpy_build
+    list_mpy_library_shadows >> "$PLAN_DIR/shadows"
+  fi
 fi
 if [[ "$TARGET" != *:* && $DRY_RUN -eq 0 ]]; then mkdir -p -- "$TARGET"; fi
 
@@ -746,7 +768,7 @@ else
   fi
 fi
 sync_ota_public_key "$DEST"
-if [[ $MPY_REBUILD_DEFERRED -eq 0 ]]; then clean_package_and_templates; fi
+if [[ $MPY_REBUILD_DEFERRED -eq 0 ]]; then clean_deployed_paths; fi
 
 if [[ $PRUNE_DEPRECATED -eq 1 ]]; then
   prune_deprecated_targets "$DEST"

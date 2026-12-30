@@ -165,13 +165,15 @@ cannot recover the filesystem. An erase removes the device's files.
 
 ## 5. Deploy the compiled application and restore the live TOMLs
 
-1. If the old `cpynodus_ii/` and `lib/` survived the flash, use Finder to
-   remove those two directories from the device after confirming the verified
-   backup contains them. Deploy recreates them. This clean install avoids
-   leftover modules or old library sources shadowing the intended MPY files.
-   If the device relies on extra operator-installed libraries, restore those
-   separately from CircuitPython 11.x-compatible sources. Keep the live
-   configuration and other device-owned files in place.
+1. If the old `cpynodus_ii/` and `lib/` survived the flash, the MPY deploy
+   updates them in place and removes source files that shadow the modules it
+   installs. For example, it removes the old
+   `lib/adafruit_register/__init__.py` after installing its 11.x MPY
+   replacement. For a clean install that also clears retired modules, remove
+   both directories in Finder after verifying the backup. Deploy recreates
+   them. Restore any extra operator-installed libraries you need from
+   CircuitPython 11.x-compatible sources. Keep the live configuration and
+   other device-owned files in place.
 2. In the cPyNodus II checkout, preview the deployment. Check the confirmed
    mount and the version-specific build paths. A preview that says it
    *would rebuild* is a cue to complete the build in step 2 first.
