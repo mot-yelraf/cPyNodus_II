@@ -273,6 +273,61 @@ def test_deploy_builds_and_stages_selected_version(
 
 
 @pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync unavailable")
+def test_cp11_deploy_removes_obsolete_register_initializer(build_repo):
+    built = run_script(
+        build_repo,
+        "nodus_mpy.sh",
+        "--circuitpython-version",
+        "11.0.1",
+        compiler=make_compiler(build_repo, "11.0.1"),
+    )
+    assert built.returncode == 0, built.stderr
+    staged = build_repo / "build/firmware/pico2w/11.0.1/lib"
+    (staged / "adafruit_register/optional.py").write_bytes(b"bundled source")
+    (staged / "adafruit_register/optional.mpy").write_bytes(b"bundled bytecode")
+    excluded = staged / "adafruit_register/tests"
+    excluded.mkdir()
+    (excluded / "fixture.mpy").touch()
+
+    destination = build_repo / "CIRCUITPY-test"
+    register = destination / "lib/adafruit_register"
+    (register / "tests").mkdir(parents=True)
+    old_initializer = register / "__init__.py"
+    old_initializer.touch()
+    (register / "extra.py").write_bytes(b"device library")
+    (register / "tests/fixture.py").write_bytes(b"excluded source")
+    args = (
+        "--target", str(destination), "--content", "pico2w-mpy",
+        "--circuitpython-version", "11.0.1", "--keep-reboot-log",
+    )
+    preview = run_script(build_repo, "deploy_nodus.sh", *args, "--dry-run")
+    assert preview.returncode == 0, preview.stderr
+    path = "lib/adafruit_register/__init__.py"
+    assert f"Would remove {path}" in preview.stdout
+    assert old_initializer.is_file()
+
+    obstruction = register / "__init__.mpy"
+    obstruction.mkdir()
+    (obstruction / "contents").touch()
+    failed = run_script(build_repo, "deploy_nodus.sh", *args)
+    assert failed.returncode != 0
+    assert old_initializer.is_file()
+
+    (obstruction / "contents").unlink()
+    obstruction.rmdir()
+    deployed = run_script(build_repo, "deploy_nodus.sh", *args)
+    assert deployed.returncode == 0, deployed.stderr
+    assert f"Removed {path}" in deployed.stdout
+    assert not old_initializer.exists()
+    assert obstruction.read_bytes() == (
+        staged / "adafruit_register/__init__.mpy"
+    ).read_bytes()
+    assert (register / "extra.py").read_bytes() == b"device library"
+    assert (register / "optional.py").read_bytes() == b"bundled source"
+    assert (register / "tests/fixture.py").read_bytes() == b"excluded source"
+
+
+@pytest.mark.skipif(shutil.which("rsync") is None, reason="rsync unavailable")
 def test_deploy_dry_run_does_not_build_or_copy(build_repo):
     destination = build_repo / "destination"
     destination.mkdir()
